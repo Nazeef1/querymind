@@ -56,3 +56,21 @@ def test_agent_eval_scores_correct_and_wrong_answers(settings):
     report = eval_agent(services.agent, SQLExecutor(services.engine, max_rows=10_000), items)
     assert [rec["correct"] for rec in report["records"]] == [True, False]
     assert report["execution_accuracy"] == 0.5
+
+
+def test_provider_errors_are_skipped_not_scored():
+    from querymind.evals import is_provider_error, summarize
+
+    assert is_provider_error("LLM request failed: RateLimitError: Error code: 429 - tokens per day")
+    assert not is_provider_error("LLM request failed: BadRequestError: invalid tool call")
+    assert not is_provider_error("agent stopped after 10 steps")
+    base = {"latency_s": 1.0, "llm_calls": 2, "prompt_tokens": 100}
+    records = [
+        {"id": "a", "difficulty": "easy", "correct": True, "skipped": False, **base},
+        {"id": "b", "difficulty": "easy", "correct": False, "skipped": False, **base},
+        {"id": "c", "difficulty": "hard", "correct": False, "skipped": True, **base},
+    ]
+    report = summarize(records)
+    assert report["questions"] == 2 and report["skipped_provider_errors"] == 1
+    assert report["execution_accuracy"] == 0.5 and "hard" not in report["by_difficulty"]
+    assert len(report["records"]) == 3

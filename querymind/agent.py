@@ -71,7 +71,7 @@ class QueryMindAgent:
                 base_url=settings.llm_base_url,
                 api_key=settings.llm_api_key,
                 timeout=settings.llm_timeout_s,
-                max_retries=2,
+                max_retries=6,  # free-tier rate limits: the SDK honours Retry-After
             )
         self.client = client
 
@@ -164,6 +164,7 @@ class QueryMindAgent:
                 tools=TOOL_SPECS,
                 tool_choice="auto",
                 temperature=self.settings.llm_temperature,
+                **self.settings.llm_extra_args(),
             )
         except openai.BadRequestError as e:
             # Some providers reject a malformed tool call from the model itself ("tool_use_failed").
@@ -183,6 +184,7 @@ class QueryMindAgent:
                 tools=TOOL_SPECS,
                 tool_choice="auto",
                 temperature=self.settings.llm_temperature,
+                **self.settings.llm_extra_args(),
             )
 
     def _build_response(

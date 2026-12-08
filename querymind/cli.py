@@ -66,6 +66,15 @@ def cmd_eval(args) -> int:
     if args.no_retrieval:
         settings = settings.model_copy(update={"schema_retrieval": False})
     items = load_benchmark(args.benchmark)
+    if args.per_level:
+        # balanced subset: the first N questions of each difficulty (cheaper runs on rate-limited keys)
+        seen: dict[str, int] = {}
+        subset = []
+        for item in items:
+            seen[item.difficulty] = seen.get(item.difficulty, 0) + 1
+            if seen[item.difficulty] <= args.per_level:
+                subset.append(item)
+        items = subset
     if args.limit:
         items = items[: args.limit]
     services = build_services(settings)
@@ -122,7 +131,10 @@ def cmd_eval(args) -> int:
     path = write_report(report, args.out, name)
     print(json.dumps({k: v for k, v in report.items() if k != "records"}, indent=2))
     print(f"report: {path}")
-    failed = ", ".join(r["id"] for r in report["records"] if not r["correct"]) or "none"
+    failed = (
+        ", ".join(r["id"] for r in report["records"] if not r["correct"] and not r.get("skipped")) or "none"
+    )
+    skipped = report["skipped_provider_errors"]
     _step_summary(
         [
             f"### Agent execution accuracy: {report['execution_accuracy']:.1%}",
@@ -137,8 +149,12 @@ def cmd_eval(args) -> int:
             f"avg prompt tokens {report['avg_prompt_tokens']}",
             "",
             f"failed: {failed}",
+            *([f"skipped (LLM provider errors such as rate limits): {skipped}"] if skipped else []),
         ]
     )
+    if report["questions"] == 0:
+        print("FAILED: no question could be evaluated (LLM provider errors)")
+        return 1
     if args.min_score is not None and report["execution_accuracy"] < args.min_score:
         print(f"FAILED: execution accuracy {report['execution_accuracy']} < {args.min_score}")
         return 1
@@ -154,6 +170,9 @@ def _step_summary(lines: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # model output can contain non-cp1252 characters on Windows
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="querymind", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -179,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("kind", choices=["gold", "retrieval", "agent"])
     e.add_argument("--benchmark", type=Path, default=DEFAULT_BENCHMARK)
     e.add_argument("--limit", type=int)
+    e.add_argument("--per-level", type=int, help="first N questions of each difficulty (easy/medium/hard)")
     e.add_argument("--k", type=int, help="tables to retrieve (retrieval eval)")
     e.add_argument("--no-retrieval", action="store_true", help="baseline: put the full schema in the prompt")
     e.add_argument("--min-score", type=float, help="exit non-zero below this score (CI regression gate)")

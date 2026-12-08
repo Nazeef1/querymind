@@ -23,14 +23,15 @@ on:
       - "evals/**"
   workflow_dispatch:
     inputs:
-      limit:
-        description: "Only run the first N questions (blank = all)"
+      per_level:
+        description: "Questions per difficulty level (0 = all 64)"
         required: false
+        default: "5"
 
 jobs:
   agent-eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     services:
       postgres:
         image: postgres:16
@@ -73,9 +74,13 @@ jobs:
         if: steps.key.outputs.available == 'true'
         run: |
           THRESHOLD=$(python -c "import json; print(json.load(open('evals/thresholds.json'))['execution_accuracy'])")
-          LIMIT_ARG=""
-          if [ -n "${{ github.event.inputs.limit }}" ]; then LIMIT_ARG="--limit ${{ github.event.inputs.limit }}"; fi
-          querymind eval agent --min-score "$THRESHOLD" --sleep 1 $LIMIT_ARG
+          # Free-tier Groq keys allow ~8K tokens/minute and a daily token budget, so pull requests run a
+          # balanced 5-per-difficulty subset; a manual run can choose any size (0 = all 64 questions).
+          PER_LEVEL="${{ github.event.inputs.per_level }}"
+          PER_LEVEL="${PER_LEVEL:-5}"
+          SUBSET_ARG=""
+          if [ "$PER_LEVEL" != "0" ]; then SUBSET_ARG="--per-level $PER_LEVEL"; fi
+          querymind eval agent --min-score "$THRESHOLD" $SUBSET_ARG
       - uses: actions/upload-artifact@v4
         if: always() && steps.key.outputs.available == 'true'
         with:

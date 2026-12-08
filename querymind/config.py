@@ -25,9 +25,14 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("QUERYMIND_LLM_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"),
     )
-    llm_model: str = "llama-3.3-70b-versatile"
+    llm_model: str = "openai/gpt-oss-120b"
     llm_temperature: float = 0.0
     llm_timeout_s: float = 60.0
+    # reasoning models (gpt-oss): low|medium|high; set to an empty string for models without the option
+    llm_reasoning_effort: str | None = "medium"
+
+    def llm_extra_args(self) -> dict:
+        return {"reasoning_effort": self.llm_reasoning_effort} if self.llm_reasoning_effort else {}
 
     # Schema retrieval
     embedder: str = "fastembed"  # "fastembed" (ONNX sentence embeddings) or "hash" (no model download)

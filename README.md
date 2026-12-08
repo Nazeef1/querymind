@@ -29,7 +29,7 @@ question ──► schema retrieval (embeddings over table + column descriptions
   - `eval retrieval`: are all of the gold query's tables in the retrieved top-k? This needs no LLM.
   - `eval agent`: execution accuracy. The agent's SQL and the gold SQL both run, and their results are compared, ignoring row order, column order and names, with numbers rounded to 2 decimals.
 - **FastAPI service + web UI**, Docker image with the embedding model baked in, and docker-compose that seeds a sample database.
-- **CI (GitHub Actions).** Lint and unit tests run on every push. A Postgres job runs the gold-query and retrieval-recall checks. A regression-eval workflow reruns the full agent benchmark whenever the prompt, tools, agent loop, schema descriptions or benchmark change, and fails below the threshold in `evals/thresholds.json`.
+- **CI (GitHub Actions).** Lint and unit tests run on every push. A Postgres job runs the gold-query and retrieval-recall checks. A regression-eval workflow reruns the agent benchmark whenever the prompt, tools, agent loop, schema descriptions or benchmark change, and fails below the threshold in `evals/thresholds.json`. Pull requests run a balanced 15-question subset (`--per-level 5`) to fit free-tier rate limits; a manual run can cover all 64.
 
 ## Results
 
@@ -42,7 +42,18 @@ Schema retrieval on the 64-question benchmark (`querymind eval retrieval --k K`)
 
 With k=5 the prompt carries 5 of the 13 table definitions, plus a one-line summary of every table. The model can fetch anything missing with `search_schema` / `describe_tables`.
 
-Agent execution accuracy depends on the model. Measure it with `querymind eval agent`, and compare against the full-schema baseline with `querymind eval agent --no-retrieval`. The CI regression workflow posts both numbers in the job summary.
+Agent execution accuracy with `openai/gpt-oss-120b` on Groq (`querymind eval agent --per-level 3`, a balanced subset of 3 easy, 3 medium and 3 hard questions):
+
+| difficulty | correct |
+|---|---|
+| easy | 3 / 3 |
+| medium | 3 / 3 |
+| hard | 2 / 3 |
+| **total** | **8 / 9 (88.9%)** |
+
+Averages per question: 2.4 LLM calls, 5.6K prompt tokens, 37 s. The latency is mostly waiting on the free tier's 8K tokens-per-minute limit. The one miss (`h03`, "which month of 2024 had the highest revenue") found the right month but returned it as `'2024-12'`, while the gold query returns the date `2024-12-01`. The comparator is deliberately strict, so it counts as wrong.
+
+The subset is small because a full 64-question run needs about 420K tokens and the free tier allows 200K tokens a day. With a paid key, run `querymind eval agent` for the whole benchmark, and `querymind eval agent --no-retrieval` for the full-schema baseline. Questions that fail because of provider errors (rate limits, outages) are reported as skipped, not scored as wrong.
 
 ## Quick start (Docker)
 
@@ -97,7 +108,8 @@ All settings are environment variables (see `querymind/config.py` and `.env.exam
 |---|---|---|
 | `GROQ_API_KEY` / `QUERYMIND_LLM_API_KEY` | | API key for the LLM endpoint |
 | `QUERYMIND_LLM_BASE_URL` | `https://api.groq.com/openai/v1` | any OpenAI-compatible endpoint with tool calling |
-| `QUERYMIND_LLM_MODEL` | `llama-3.3-70b-versatile` | |
+| `QUERYMIND_LLM_MODEL` | `openai/gpt-oss-120b` | |
+| `QUERYMIND_LLM_REASONING_EFFORT` | `medium` | for reasoning models; empty for models without the option |
 | `QUERYMIND_DATABASE_URL` | | SQLAlchemy URL, ideally a read-only role |
 | `QUERYMIND_SCHEMA_TOP_K` | `5` | tables retrieved into the prompt |
 | `QUERYMIND_SCHEMA_RETRIEVAL` | `true` | `false` puts the whole schema in the prompt |

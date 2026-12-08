@@ -22,6 +22,15 @@ from .db import QueryResult, SQLExecutor
 from .guardrail import tables_in_query
 from .schema_catalog import SchemaCatalog
 
+PROVIDER_ERRORS = ("RateLimitError", "APIConnectionError", "APITimeoutError", "InternalServerError")
+MAX_CONSECUTIVE_PROVIDER_ERRORS = 3
+
+
+def is_provider_error(error: str | None) -> bool:
+    """True for failures of the LLM provider (rate limits, outages) rather than of the agent.
+    Such questions are reported as skipped instead of being scored as wrong answers."""
+    return bool(error) and error.startswith("LLM request failed") and any(e in error for e in PROVIDER_ERRORS)
+
 
 @dataclass
 class BenchmarkItem:
@@ -154,7 +163,12 @@ def eval_agent(
     sleep_s: float = 0.0,
 ) -> dict[str, Any]:
     records = []
+    consecutive_provider_errors = 0
     for item in items:
+        if consecutive_provider_errors >= MAX_CONSECUTIVE_PROVIDER_ERRORS:
+            print(f"[SKIP] {item.id}: provider keeps failing (rate limit or outage)", flush=True)
+            records.append({"id": item.id, "difficulty": item.difficulty, "skipped": True, "correct": False})
+            continue
         t0 = time.perf_counter()
         resp = agent.ask(item.question)
         rec: dict[str, Any] = {
@@ -170,7 +184,15 @@ def eval_agent(
             "completion_tokens": resp.usage.completion_tokens,
             "latency_s": round(time.perf_counter() - t0, 2),
             "correct": False,
+            "skipped": False,
         }
+        if is_provider_error(resp.error):
+            rec["skipped"] = True
+            consecutive_provider_errors += 1
+            records.append(rec)
+            print(f"[SKIP] {item.id}: {resp.error[:160]}", flush=True)
+            continue
+        consecutive_provider_errors = 0
         if resp.sql:
             try:
                 gold = gold_executor.execute(item.sql)
@@ -186,12 +208,16 @@ def eval_agent(
 
 
 def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Metrics over the questions that were actually answered; provider failures are only counted."""
+    all_records = records
+    records = [r for r in all_records if not r.get("skipped")]
     n = len(records)
     by_diff: dict[str, list[bool]] = defaultdict(list)
     for r in records:
         by_diff[r["difficulty"]].append(r["correct"])
     return {
         "questions": n,
+        "skipped_provider_errors": len(all_records) - n,
         "execution_accuracy": round(sum(r["correct"] for r in records) / n, 4) if n else 0.0,
         "by_difficulty": {
             d: {"n": len(v), "accuracy": round(sum(v) / len(v), 4)} for d, v in sorted(by_diff.items())
@@ -199,7 +225,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_latency_s": round(sum(r["latency_s"] for r in records) / n, 2) if n else 0.0,
         "avg_llm_calls": round(sum(r["llm_calls"] for r in records) / n, 2) if n else 0.0,
         "avg_prompt_tokens": round(sum(r["prompt_tokens"] for r in records) / n) if n else 0,
-        "records": records,
+        "records": all_records,
     }
 
 
