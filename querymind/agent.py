@@ -110,10 +110,13 @@ class QueryMindAgent:
         steps: list[StepTrace] = []
         error: str | None = None
         nudges = 0
+        succeeded: set[tuple[str, str]] = set()  # (tool, normalized arguments) of successful calls
+        max_steps = self.settings.max_agent_steps
 
-        for _ in range(self.settings.max_agent_steps):
+        for step in range(max_steps):
             try:
-                completion = self._complete(messages)
+                # on the last step the model must answer with what it has instead of exploring further
+                completion = self._complete(messages, force_answer=step == max_steps - 1)
             except openai.APIError as e:
                 error = f"LLM request failed: {e.__class__.__name__}: {getattr(e, 'message', e)}"
                 log.exception("LLM call failed")
@@ -140,7 +143,17 @@ class QueryMindAgent:
                 continue
 
             for call in tool_calls:
-                result = run_tool(ctx, call.function.name, call.function.arguments)
+                key = (call.function.name, _normalize_args(call.function.arguments))
+                if key in succeeded and call.function.name != "submit_answer":
+                    # weaker models sometimes repeat a successful call in a loop; tell them to move on
+                    result = {
+                        "error": f"{call.function.name} already succeeded with these arguments. "
+                        "Do not repeat it: call submit_answer with the final answer now."
+                    }
+                else:
+                    result = run_tool(ctx, call.function.name, call.function.arguments)
+                    if not (isinstance(result, dict) and "error" in result):
+                        succeeded.add(key)
                 steps.append(_trace(call.function.name, call.function.arguments, result))
                 messages.append(
                     {
@@ -156,20 +169,23 @@ class QueryMindAgent:
 
         return self._build_response(question, tables, ctx, steps, usage, error, started)
 
-    def _complete(self, messages: list[dict[str, Any]]):
+    def _complete(self, messages: list[dict[str, Any]], force_answer: bool = False):
+        tool_choice: Any = (
+            {"type": "function", "function": {"name": "submit_answer"}} if force_answer else "auto"
+        )
         try:
             return self.client.chat.completions.create(
                 model=self.settings.llm_model,
                 messages=messages,
                 tools=TOOL_SPECS,
-                tool_choice="auto",
+                tool_choice=tool_choice,
                 temperature=self.settings.llm_temperature,
                 **self.settings.llm_extra_args(),
             )
         except openai.BadRequestError as e:
-            # Some providers reject a malformed tool call from the model itself ("tool_use_failed").
-            # Ask once more with a reminder instead of failing the whole request.
-            if "tool_use_failed" not in str(e) and "tool call validation" not in str(e).lower():
+            # Some providers reject malformed output from the model itself ("tool_use_failed",
+            # "failed_generation"). Ask once more with a reminder instead of failing the whole request.
+            if not _is_malformed_generation(e):
                 raise
             retry = [
                 *messages,
@@ -182,7 +198,7 @@ class QueryMindAgent:
                 model=self.settings.llm_model,
                 messages=retry,
                 tools=TOOL_SPECS,
-                tool_choice="auto",
+                tool_choice=tool_choice,
                 temperature=self.settings.llm_temperature,
                 **self.settings.llm_extra_args(),
             )
@@ -232,6 +248,21 @@ def _assistant_message(content: str | None, tool_calls) -> dict[str, Any]:
             for c in tool_calls
         ]
     return msg
+
+
+_MALFORMED_MARKERS = ("tool_use_failed", "tool call validation", "failed_generation", "parsing failed")
+
+
+def _is_malformed_generation(error: Exception) -> bool:
+    text = str(error).lower()
+    return any(marker in text for marker in _MALFORMED_MARKERS)
+
+
+def _normalize_args(arguments: str | None) -> str:
+    try:
+        return json.dumps(json.loads(arguments or "{}"), sort_keys=True)
+    except (TypeError, ValueError):
+        return arguments or ""
 
 
 def _trace(name: str, raw_args: Any, result: dict[str, Any]) -> StepTrace:

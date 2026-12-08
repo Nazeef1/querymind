@@ -15,9 +15,13 @@ question ──► schema retrieval (embeddings over table + column descriptions
                  └───┘      ──► submit_answer   Pydantic-validated final answer
 ```
 
+![QueryMind answering "Show monthly revenue for 2025 as a line chart": answer, Vega-Lite chart, SQL, result table and agent trace](docs/img/ui.png)
+
+<sub>Screenshot of the local web UI. This run used `openai/gpt-oss-20b`; the default model is `openai/gpt-oss-120b`.</sub>
+
 ## Features
 
-- **Function-calling agent** (`querymind/agent.py`). It runs a loop with five tools. Arguments are validated with Pydantic before a tool runs. Tool errors go back to the model so it can fix its own SQL (bad column, guardrail rejection, empty result). The step budget is bounded, and the full trace is returned with each answer.
+- **Function-calling agent** (`querymind/agent.py`). It runs a loop with five tools. Arguments are validated with Pydantic before a tool runs. Tool errors go back to the model so it can fix its own SQL (bad column, guardrail rejection, empty result). The step budget is bounded, and the full trace is returned with each answer. A repeated call that already succeeded is not run again (the model is told to finish instead), the last step forces `submit_answer`, and malformed generations rejected by the provider are retried once.
 - **Schema retrieval** (`querymind/schema_catalog.py`). Tables and columns are introspected from the live database and merged with business descriptions (`data/schema_descriptions.yaml`). They are embedded with `bge-small-en-v1.5`, which runs locally through ONNX via fastembed. Low-cardinality text columns are enumerated, so the model filters on `status = 'delivered'` instead of guessing.
 - **Read-only SQL guardrail**, three layers deep:
   1. `querymind/guardrail.py` parses every query with sqlglot. It allows exactly one `SELECT` (CTEs, unions and window functions are fine). It rejects DML/DDL anywhere in the tree (including data-modifying CTEs), `SELECT INTO`, `FOR UPDATE`, `COPY`/`SET`/`GRANT`, dangerous functions (`pg_sleep`, `pg_read_file`, `dblink`, …), system catalogs, and any table not in the catalog.

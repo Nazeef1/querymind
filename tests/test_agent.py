@@ -134,3 +134,32 @@ def test_full_schema_baseline(settings):
     resp = agent.ask("question")
     assert len(resp.retrieved_tables) == 13
     assert llm.requests[0]["messages"][0]["content"].count("TABLE ") == 13
+
+
+def test_repeated_successful_call_is_not_rerun_and_last_step_forces_answer(settings):
+    settings = settings.model_copy(update={"max_agent_steps": 4})
+    sql = {"sql": "SELECT COUNT(*) AS n FROM customers"}
+    agent, llm = make_agent(
+        settings,
+        [
+            {"tools": [("run_sql", sql)]},
+            {"tools": [("run_sql", sql)]},  # identical repeat: blocked with a "move on" message
+            {"tools": [("run_sql", sql)]},
+            {"tools": [("submit_answer", {"answer": "There are customers."})]},
+        ],
+    )
+    resp = agent.ask("How many customers?")
+    assert resp.answer == "There are customers." and resp.error is None
+    assert [s.ok for s in resp.steps] == [True, False, False, True]
+    assert "already succeeded" in llm.requests[2]["messages"][-1]["content"]
+    # only the final allowed step forces submit_answer
+    assert [r["tool_choice"] for r in llm.requests[:3]] == ["auto"] * 3
+    assert llm.requests[3]["tool_choice"]["function"]["name"] == "submit_answer"
+
+
+def test_malformed_generation_errors_are_recognised():
+    from querymind.agent import _is_malformed_generation
+
+    assert _is_malformed_generation(Exception("Error code: 400 - {'code': 'tool_use_failed'}"))
+    assert _is_malformed_generation(Exception("Parsing failed. See 'failed_generation' for more details."))
+    assert not _is_malformed_generation(Exception("Error code: 400 - context length exceeded"))
