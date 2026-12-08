@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+
+  postgres-checks:
+    # Runs against a real PostgreSQL: every gold query must execute, and schema retrieval
+    # must keep surfacing the tables the gold queries need. Neither step calls an LLM.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: querymind
+          POSTGRES_PASSWORD: querymind
+          POSTGRES_DB: querymind
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U querymind" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      QUERYMIND_DATABASE_URL: postgresql+psycopg://querymind_reader:querymind_reader@localhost:5432/querymind
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[embeddings]"
+      - name: Create read-only role
+        run: PGPASSWORD=querymind psql -h localhost -U querymind -d querymind -f docker/initdb/01-reader-role.sql
+      - name: Seed sample database
+        run: querymind seed --database-url postgresql+psycopg://querymind:querymind@localhost:5432/querymind
+      - name: Gold queries execute
+        run: querymind eval gold
+      - name: Schema retrieval recall
+        run: querymind eval retrieval --k 5 --min-score 0.9
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t querymind:ci .

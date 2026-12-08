@@ -1,0 +1,194 @@
+"""Command line interface: ``querymind seed | ask | serve | eval``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from .config import PROJECT_ROOT, get_settings
+
+DEFAULT_BENCHMARK = PROJECT_ROOT / "evals" / "benchmark.yaml"
+
+
+def cmd_seed(args) -> int:
+    from .db import make_engine
+    from .sample_db import create_and_seed
+
+    url = args.database_url or get_settings().database_url
+    counts = create_and_seed(make_engine(url), scale=args.scale, seed=args.seed, reader_role=args.reader_role)
+    for table, n in counts.items():
+        print(f"{table:<22}{n:>8,}")
+    return 0
+
+
+def cmd_ask(args) -> int:
+    from .service import build_services
+
+    services = build_services(get_settings())
+    if services.agent is None:
+        print(services.agent_error, file=sys.stderr)
+        return 2
+    resp = services.agent.ask(args.question)
+    if args.json:
+        print(resp.model_dump_json(indent=2))
+        return 0 if resp.error is None else 1
+    print(f"\nRetrieved tables: {', '.join(resp.retrieved_tables)}")
+    for step in resp.steps:
+        print(f"  {'+' if step.ok else 'x'} {step.tool}: {step.summary}")
+    if resp.sql:
+        print(f"\nSQL:\n{resp.sql}\n")
+    if resp.columns:
+        print(" | ".join(resp.columns))
+        for row in resp.rows[:20]:
+            print(" | ".join(str(v) for v in row))
+        if resp.row_count > 20:
+            print(f"... {resp.row_count - 20} more rows")
+    print(f"\nAnswer: {resp.answer}" if resp.answer else f"\nError: {resp.error}")
+    return 0 if resp.error is None else 1
+
+
+def cmd_serve(args) -> int:
+    import uvicorn
+
+    uvicorn.run("querymind.api:app", host=args.host, port=args.port, reload=args.reload)
+    return 0
+
+
+def cmd_eval(args) -> int:
+    from .db import SQLExecutor
+    from .evals import eval_agent, eval_retrieval, load_benchmark, validate_gold, write_report
+    from .service import build_services
+
+    settings = get_settings()
+    if args.no_retrieval:
+        settings = settings.model_copy(update={"schema_retrieval": False})
+    items = load_benchmark(args.benchmark)
+    if args.limit:
+        items = items[: args.limit]
+    services = build_services(settings)
+    gold_exec = SQLExecutor(
+        services.engine,
+        max_rows=20_000,
+        statement_timeout_ms=60_000,
+        allowed_tables=set(services.catalog.tables),
+    )
+
+    if args.kind == "gold":
+        problems = validate_gold(gold_exec, items)
+        print(f"{len(items) - len(problems)}/{len(items)} gold queries OK")
+        for p in problems:
+            print(f"  {p['id']}: {p['problem']}")
+        return 1 if problems else 0
+
+    if args.kind == "retrieval":
+        report = eval_retrieval(
+            services.catalog, items, k=args.k or settings.schema_top_k, dialect=services.executor.dialect
+        )
+        print(json.dumps({k: v for k, v in report.items() if k != "misses"}, indent=2))
+        for m in report["misses"]:
+            print(f"  miss {m['id']}: {m['missing']}")
+        path = write_report(report, args.out, f"retrieval_k{report['k']}")
+        print(f"report: {path}")
+        _step_summary(
+            [
+                f"### Schema retrieval (k={report['k']})",
+                "",
+                "| metric | value |",
+                "|---|---|",
+                f"| questions | {report['questions']} |",
+                f"| all gold tables retrieved | {report['all_tables_recall']:.1%} |",
+                f"| mean table recall | {report['mean_table_recall']:.1%} |",
+            ]
+        )
+        if args.min_score is not None and report["all_tables_recall"] < args.min_score:
+            print(f"FAILED: all-tables recall {report['all_tables_recall']} < {args.min_score}")
+            return 1
+        return 0
+
+    if services.agent is None:
+        print(services.agent_error, file=sys.stderr)
+        return 2
+    report = eval_agent(services.agent, gold_exec, items, sleep_s=args.sleep)
+    report["config"] = {
+        "model": settings.llm_model,
+        "schema_retrieval": settings.schema_retrieval,
+        "schema_top_k": settings.schema_top_k,
+        "embedder": settings.embedder,
+    }
+    name = f"agent_{'retrieval' if settings.schema_retrieval else 'fullschema'}"
+    path = write_report(report, args.out, name)
+    print(json.dumps({k: v for k, v in report.items() if k != "records"}, indent=2))
+    print(f"report: {path}")
+    failed = ", ".join(r["id"] for r in report["records"] if not r["correct"]) or "none"
+    _step_summary(
+        [
+            f"### Agent execution accuracy: {report['execution_accuracy']:.1%}",
+            "",
+            f"model `{settings.llm_model}`, schema retrieval {'on' if settings.schema_retrieval else 'off'}",
+            "",
+            "| difficulty | n | accuracy |",
+            "|---|---|---|",
+            *(f"| {d} | {v['n']} | {v['accuracy']:.1%} |" for d, v in report["by_difficulty"].items()),
+            "",
+            f"avg latency {report['avg_latency_s']}s, avg LLM calls {report['avg_llm_calls']}, "
+            f"avg prompt tokens {report['avg_prompt_tokens']}",
+            "",
+            f"failed: {failed}",
+        ]
+    )
+    if args.min_score is not None and report["execution_accuracy"] < args.min_score:
+        print(f"FAILED: execution accuracy {report['execution_accuracy']} < {args.min_score}")
+        return 1
+    return 0
+
+
+def _step_summary(lines: list[str]) -> None:
+    """Append markdown lines to the GitHub Actions job summary when running in CI."""
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if target:
+        with open(target, "a", encoding="utf-8") as fh:
+            fh.writelines(line + os.linesep for line in [*lines, ""])
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="querymind", description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("seed", help="create and load the sample e-commerce database")
+    s.add_argument("--database-url", help="owner connection URL (defaults to QUERYMIND_DATABASE_URL)")
+    s.add_argument("--scale", type=float, default=1.0)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--reader-role", default="querymind_reader", help="Postgres role to grant SELECT to")
+    s.set_defaults(func=cmd_seed)
+
+    a = sub.add_parser("ask", help="ask a question from the terminal")
+    a.add_argument("question")
+    a.add_argument("--json", action="store_true")
+    a.set_defaults(func=cmd_ask)
+
+    v = sub.add_parser("serve", help="run the API and web UI")
+    v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--port", type=int, default=8000)
+    v.add_argument("--reload", action="store_true")
+    v.set_defaults(func=cmd_serve)
+
+    e = sub.add_parser("eval", help="run benchmark evaluations")
+    e.add_argument("kind", choices=["gold", "retrieval", "agent"])
+    e.add_argument("--benchmark", type=Path, default=DEFAULT_BENCHMARK)
+    e.add_argument("--limit", type=int)
+    e.add_argument("--k", type=int, help="tables to retrieve (retrieval eval)")
+    e.add_argument("--no-retrieval", action="store_true", help="baseline: put the full schema in the prompt")
+    e.add_argument("--min-score", type=float, help="exit non-zero below this score (CI regression gate)")
+    e.add_argument("--sleep", type=float, default=0.0, help="seconds between questions (rate limits)")
+    e.add_argument("--out", type=Path, default=Path("reports"))
+    e.set_defaults(func=cmd_eval)
+
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

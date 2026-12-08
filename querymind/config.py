@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Repo root when running from a checkout; the working directory when installed as a package.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = _REPO_ROOT if (_REPO_ROOT / "data").is_dir() else Path.cwd()
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. Every field can be set with a QUERYMIND_* environment variable."""
+
+    model_config = SettingsConfigDict(env_prefix="QUERYMIND_", env_file=".env", extra="ignore")
+
+    # Database the agent queries. Point this at a read-only role in production.
+    database_url: str = "postgresql+psycopg://querymind_reader:querymind_reader@localhost:5432/querymind"
+
+    # Any OpenAI-compatible chat completions endpoint with tool calling (Groq by default).
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("QUERYMIND_LLM_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"),
+    )
+    llm_model: str = "llama-3.3-70b-versatile"
+    llm_temperature: float = 0.0
+    llm_timeout_s: float = 60.0
+
+    # Schema retrieval
+    embedder: str = "fastembed"  # "fastembed" (ONNX sentence embeddings) or "hash" (no model download)
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    schema_retrieval: bool = True  # False puts the full schema in the prompt (baseline)
+    schema_top_k: int = 5
+    descriptions_path: Path = PROJECT_ROOT / "data" / "schema_descriptions.yaml"
+
+    # Execution limits
+    max_rows: int = 500
+    preview_rows: int = 30
+    statement_timeout_ms: int = 10_000
+    max_agent_steps: int = 10
+
+    # Optional fixed "today" so relative dates ("last month") are reproducible on static data.
+    reference_date: str | None = None
+
+    cors_origins: list[str] = ["*"]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

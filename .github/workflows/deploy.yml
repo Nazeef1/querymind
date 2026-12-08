@@ -1,0 +1,35 @@
+name: Deploy to AWS
+
+# Builds the image, pushes it to Amazon ECR and starts an AWS App Runner deployment.
+# One-time setup is described in docs/deploy-aws.md. Required repository secrets:
+#   AWS_ROLE_ARN            IAM role trusted for GitHub OIDC, allowed to push to ECR and deploy App Runner
+#   AWS_REGION              e.g. us-east-1
+#   ECR_REPOSITORY          e.g. querymind
+#   APP_RUNNER_SERVICE_ARN  ARN of the App Runner service
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ secrets.ECR_REPOSITORY }}
+        run: |
+          docker build -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+      - name: Deploy
+        run: aws apprunner start-deployment --service-arn "${{ secrets.APP_RUNNER_SERVICE_ARN }}"

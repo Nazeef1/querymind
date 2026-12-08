@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "querymind"
+version = "0.1.0"
+description = "Natural-language-to-SQL analytics agent: schema retrieval, a read-only SQL guardrail, and chart generation."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "sqlalchemy>=2.0.30",
+    "psycopg[binary]>=3.1",
+    "sqlglot>=25.0",
+    "openai>=1.40",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+embeddings = ["fastembed>=0.4"]
+dev = ["pytest>=8.0", "httpx>=0.27", "ruff>=0.6"]
+
+[project.scripts]
+querymind = "querymind.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["querymind*"]
+
+[tool.setuptools.package-data]
+querymind = ["prompts/*.md", "static/*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "SIM905"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

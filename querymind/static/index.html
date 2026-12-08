@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QueryMind</title>
+<script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --muted:#9aa3b2; --accent:#6ea8fe; --ok:#4ade80; --bad:#f87171; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 1000px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  form { display:flex; gap:8px; }
+  input { flex:1; padding:12px 14px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:15px; }
+  button { padding:12px 18px; border-radius:10px; border:0; background:var(--accent); color:#0b1220; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 28px; }
+  .chip { background:var(--panel); border:1px solid var(--line); color:var(--muted); padding:6px 10px; border-radius:999px; cursor:pointer; font-size:13px; }
+  .chip:hover { color:var(--text); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .answer { font-size:17px; }
+  pre { margin:0; white-space:pre-wrap; font:13px/1.5 ui-monospace, Consolas, monospace; color:#c8d3f5; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  .scroll { max-height:360px; overflow:auto; }
+  .steps li { margin:4px 0; color:var(--muted); font-size:13px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .meta { color:var(--muted); font-size:12px; margin-top:8px; }
+  .error { border-color: var(--bad); }
+  #chart { width:100%; }
+  ul { margin:0; padding-left:20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>QueryMind</h1>
+  <p class="sub">Ask a question about the store's data. The agent finds the relevant tables, writes and runs read-only SQL, and charts the result.</p>
+  <form id="f">
+    <input id="q" placeholder="e.g. What was revenue by top-level category in 2025?" autocomplete="off" required>
+    <button id="go">Ask</button>
+  </form>
+  <div class="chips" id="chips"></div>
+  <div id="out"></div>
+</main>
+<script>
+const examples = [
+  "Show monthly revenue for 2025",
+  "Which 5 product subcategories generated the most revenue?",
+  "Average resolution time in hours by ticket priority",
+  "Which payment method collected the most money?",
+  "How many customers do we have in each country?",
+  "Which products have an average rating below 3 with at least 20 reviews?"
+];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+examples.forEach(e => { const b = document.createElement("span"); b.className = "chip"; b.textContent = e; b.onclick = () => { $("q").value = e; ask(); }; $("chips").appendChild(b); });
+$("f").onsubmit = (ev) => { ev.preventDefault(); ask(); };
+
+async function ask() {
+  const question = $("q").value.trim();
+  if (!question) return;
+  $("go").disabled = true; $("go").textContent = "Thinking…";
+  $("out").innerHTML = "";
+  try {
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail ? JSON.stringify(data.detail) : r.statusText);
+    render(data);
+  } catch (e) {
+    $("out").innerHTML = `<div class="card error"><h2>Error</h2>${esc(e.message)}</div>`;
+  } finally {
+    $("go").disabled = false; $("go").textContent = "Ask";
+  }
+}
+
+function render(d) {
+  let html = "";
+  if (d.answer) html += `<div class="card"><h2>Answer</h2><div class="answer">${esc(d.answer)}</div>` +
+    (d.assumptions?.length ? `<div class="meta">Assumptions: ${d.assumptions.map(esc).join("; ")}</div>` : "") + `</div>`;
+  if (d.error) html += `<div class="card error"><h2>Problem</h2>${esc(d.error)}</div>`;
+  if (d.chart) html += `<div class="card"><h2>Chart</h2><div id="chart"></div></div>`;
+  if (d.sql) html += `<div class="card"><h2>SQL</h2><pre>${esc(d.sql)}</pre></div>`;
+  if (d.columns?.length) {
+    const head = d.columns.map(c => `<th>${esc(c)}</th>`).join("");
+    const body = d.rows.slice(0, 200).map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join("")}</tr>`).join("");
+    html += `<div class="card"><h2>Result · ${d.row_count} row${d.row_count === 1 ? "" : "s"}${d.truncated ? " (truncated)" : ""}</h2><div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+  }
+  const steps = d.steps.map(s => `<li><span class="${s.ok ? "ok" : "bad"}">${s.ok ? "✓" : "✗"}</span> <b>${esc(s.tool)}</b> — ${esc(s.summary)}</li>`).join("");
+  html += `<div class="card"><h2>Agent trace</h2><div class="meta" style="margin:0 0 8px">Schema retrieved: ${d.retrieved_tables.map(esc).join(", ")}</div><ul class="steps">${steps}</ul>` +
+    `<div class="meta">${d.usage.llm_calls} LLM calls · ${d.usage.prompt_tokens + d.usage.completion_tokens} tokens · ${(d.latency_ms / 1000).toFixed(1)}s</div></div>`;
+  if (d.follow_up_questions?.length) {
+    html += `<div class="card"><h2>Follow-ups</h2><div class="chips" style="margin:0">${d.follow_up_questions.map(q => `<span class="chip" data-q="${esc(q)}">${esc(q)}</span>`).join("")}</div></div>`;
+  }
+  $("out").innerHTML = html;
+  document.querySelectorAll("[data-q]").forEach(el => el.onclick = () => { $("q").value = el.dataset.q; ask(); });
+  if (d.chart) vegaEmbed("#chart", d.chart, { actions: false, theme: "dark" });
+}
+</script>
+</body>
+</html>

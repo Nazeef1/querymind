@@ -1,0 +1,83 @@
+name: Regression evals
+
+# Runs the full agent benchmark whenever the prompt, the agent loop, the tools, schema
+# descriptions or the benchmark change, and fails if execution accuracy drops below the
+# threshold in evals/thresholds.json. Needs the GROQ_API_KEY repository secret.
+on:
+  pull_request:
+    paths:
+      - "querymind/prompts/**"
+      - "querymind/agent.py"
+      - "querymind/tools.py"
+      - "querymind/schema_catalog.py"
+      - "data/schema_descriptions.yaml"
+      - "evals/**"
+  push:
+    branches: [main]
+    paths:
+      - "querymind/prompts/**"
+      - "querymind/agent.py"
+      - "querymind/tools.py"
+      - "querymind/schema_catalog.py"
+      - "data/schema_descriptions.yaml"
+      - "evals/**"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Only run the first N questions (blank = all)"
+        required: false
+
+jobs:
+  agent-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: querymind
+          POSTGRES_PASSWORD: querymind
+          POSTGRES_DB: querymind
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U querymind" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      QUERYMIND_DATABASE_URL: postgresql+psycopg://querymind_reader:querymind_reader@localhost:5432/querymind
+      QUERYMIND_REFERENCE_DATE: "2025-12-31"
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
+    steps:
+      - name: Check for API key
+        id: key
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "::warning::GROQ_API_KEY secret is not set; skipping the LLM regression eval."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.available == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.key.outputs.available == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install and seed
+        if: steps.key.outputs.available == 'true'
+        run: |
+          pip install -e ".[embeddings]"
+          PGPASSWORD=querymind psql -h localhost -U querymind -d querymind -f docker/initdb/01-reader-role.sql
+          querymind seed --database-url postgresql+psycopg://querymind:querymind@localhost:5432/querymind
+      - name: Run benchmark
+        if: steps.key.outputs.available == 'true'
+        run: |
+          THRESHOLD=$(python -c "import json; print(json.load(open('evals/thresholds.json'))['execution_accuracy'])")
+          LIMIT_ARG=""
+          if [ -n "${{ github.event.inputs.limit }}" ]; then LIMIT_ARG="--limit ${{ github.event.inputs.limit }}"; fi
+          querymind eval agent --min-score "$THRESHOLD" --sleep 1 $LIMIT_ARG
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.available == 'true'
+        with:
+          name: eval-report
+          path: reports/

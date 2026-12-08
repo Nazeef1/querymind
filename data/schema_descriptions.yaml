@@ -1,0 +1,148 @@
+# Business descriptions for the sample database. They are embedded for schema retrieval and
+# shown to the model next to the column types. Columns without a description still appear.
+tables:
+  regions:
+    description: Sales regions. Each customer and each support employee belongs to one region.
+    columns:
+      region_id: Primary key.
+      name: Region name, e.g. 'West Coast', 'Karnataka', 'England'.
+      country: Country the region is in, e.g. 'United States', 'India', 'Germany'.
+
+  customers:
+    description: People and companies that have an account in the store. One row per customer.
+    columns:
+      customer_id: Primary key.
+      first_name: Customer first name.
+      last_name: Customer last name.
+      email: Unique login email address.
+      city: City of the customer's shipping address.
+      region_id: Region of the customer (join regions).
+      segment: Customer segment for B2C vs B2B reporting.
+      signup_date: Date the customer created their account.
+      is_active: False when the customer has closed or deactivated their account.
+
+  suppliers:
+    description: Vendors that manufacture or supply products.
+    columns:
+      supplier_id: Primary key.
+      name: Supplier company name.
+      country: Country the supplier is based in.
+      rating: Internal supplier quality rating from 1.0 to 5.0.
+
+  categories:
+    description: >-
+      Product category hierarchy. Top-level categories (e.g. 'Electronics', 'Books') have a NULL
+      parent_category_id; subcategories (e.g. 'Headphones', 'Camping') point to their parent.
+      Products are always assigned to a subcategory.
+    columns:
+      category_id: Primary key.
+      name: Category name.
+      parent_category_id: Parent category; NULL for top-level categories.
+
+  products:
+    description: Product catalog with list price and unit cost. One row per sellable product (SKU).
+    columns:
+      product_id: Primary key.
+      name: Product display name.
+      sku: Unique stock keeping unit code.
+      category_id: Subcategory of the product (join categories; its parent is the top-level category).
+      supplier_id: Supplier of the product (join suppliers).
+      unit_price: Current list price in USD.
+      unit_cost: Cost to the business per unit in USD; margin = unit_price - unit_cost.
+      launched_on: Date the product was first offered.
+      is_discontinued: True when the product is no longer sold.
+
+  marketing_campaigns:
+    description: Marketing campaigns with budget and flight dates. Orders can be attributed to a campaign.
+    columns:
+      campaign_id: Primary key.
+      name: Campaign name.
+      channel: Marketing channel the campaign ran on.
+      start_date: First day of the campaign.
+      end_date: Last day of the campaign.
+      budget: Total campaign spend budget in USD.
+
+  orders:
+    description: >-
+      Customer orders (order header). One row per order. Order revenue is not stored here; compute
+      it from order_items as SUM(quantity * unit_price * (1 - discount_pct / 100)). Exclude cancelled
+      orders when reporting revenue or sales.
+    columns:
+      order_id: Primary key.
+      customer_id: Customer who placed the order (join customers).
+      order_date: Date the order was placed.
+      status: Fulfilment status of the order.
+      channel: Sales channel where the order was placed.
+      shipping_cost: Shipping fee charged to the customer in USD (not part of item revenue).
+      campaign_id: Marketing campaign the order is attributed to; NULL when not attributed.
+
+  order_items:
+    description: >-
+      Line items of each order: which products were bought, how many, at what price and discount.
+      Line revenue = quantity * unit_price * (1 - discount_pct / 100).
+    columns:
+      order_item_id: Primary key.
+      order_id: Order the line belongs to (join orders).
+      product_id: Product purchased (join products).
+      quantity: Units purchased.
+      unit_price: Price per unit at the time of purchase in USD.
+      discount_pct: Discount applied to the line, in percent (0-100).
+
+  payments:
+    description: >-
+      Payments collected for orders. Cancelled orders have no payment; an order can be split across
+      two payments (e.g. gift card plus card). Amount includes shipping.
+    columns:
+      payment_id: Primary key.
+      order_id: Order being paid (join orders).
+      paid_at: Timestamp the payment was captured.
+      method: Payment method used.
+      amount: Amount captured in USD.
+
+  reviews:
+    description: Product ratings and reviews written by customers after delivery.
+    columns:
+      review_id: Primary key.
+      product_id: Reviewed product (join products).
+      customer_id: Customer who wrote the review (join customers).
+      rating: Star rating from 1 (worst) to 5 (best).
+      review_date: Date the review was posted.
+      comment: Optional free-text review.
+
+  employees:
+    description: >-
+      Customer support staff. Team leads manage the agents in their region (manager_id points to
+      the lead's employee_id).
+    columns:
+      employee_id: Primary key.
+      full_name: Employee name.
+      role: Job role.
+      region_id: Region the employee supports (join regions).
+      manager_id: Employee id of the manager; NULL for team leads.
+      hire_date: Date the employee was hired.
+      salary: Annual salary in USD.
+
+  support_tickets:
+    description: >-
+      Customer support tickets (complaints, help requests). Resolution time = closed_at - opened_at;
+      open tickets have NULL closed_at.
+    columns:
+      ticket_id: Primary key.
+      customer_id: Customer who opened the ticket (join customers).
+      order_id: Related order, if any (join orders).
+      assigned_employee_id: Support employee handling the ticket (join employees.employee_id).
+      opened_at: Timestamp the ticket was opened.
+      closed_at: Timestamp the ticket was resolved; NULL while still open.
+      priority: Ticket priority.
+      category: Reason for contacting support.
+      satisfaction_score: Customer satisfaction (CSAT) survey score 1-5; NULL when not answered.
+
+  inventory:
+    description: Current stock levels per product per warehouse.
+    columns:
+      inventory_id: Primary key.
+      product_id: Stocked product (join products).
+      warehouse: Warehouse location name.
+      quantity_on_hand: Units currently in stock.
+      reorder_level: Restock threshold; stock at or below this level needs reordering.
+      last_restocked_on: Date of the most recent restock.

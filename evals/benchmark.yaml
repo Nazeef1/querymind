@@ -1,0 +1,428 @@
+# QueryMind benchmark: natural-language questions with gold PostgreSQL queries over the sample
+# database (`querymind seed`). Scoring is execution accuracy: the agent's SQL and the gold SQL are
+# both executed and their results compared (order-insensitive, column-name-insensitive, numbers
+# rounded to 2 decimals; extra predicted columns are allowed).
+#
+# Conventions the gold queries follow (all documented in data/schema_descriptions.yaml):
+#   revenue = SUM(quantity * unit_price * (1 - discount_pct / 100)) over order_items,
+#   excluding cancelled orders.
+questions:
+  # ------------------------------------------------------------------ easy: one table
+  - id: e01
+    difficulty: easy
+    question: How many customers do we have?
+    sql: SELECT COUNT(*) FROM customers
+  - id: e02
+    difficulty: easy
+    question: How many orders were cancelled?
+    sql: SELECT COUNT(*) FROM orders WHERE status = 'cancelled'
+  - id: e03
+    difficulty: easy
+    question: How many products are discontinued?
+    sql: SELECT COUNT(*) FROM products WHERE is_discontinued
+  - id: e04
+    difficulty: easy
+    question: What is the average list price of our products?
+    sql: SELECT ROUND(AVG(unit_price), 2) FROM products
+  - id: e05
+    difficulty: easy
+    question: How many orders were placed through each sales channel?
+    sql: SELECT channel, COUNT(*) FROM orders GROUP BY channel
+  - id: e06
+    difficulty: easy
+    question: How many customers are in each customer segment?
+    sql: SELECT segment, COUNT(*) FROM customers GROUP BY segment
+  - id: e07
+    difficulty: easy
+    question: What is the total budget across all marketing campaigns?
+    sql: SELECT SUM(budget) FROM marketing_campaigns
+  - id: e08
+    difficulty: easy
+    question: How many support tickets are still open?
+    sql: SELECT COUNT(*) FROM support_tickets WHERE closed_at IS NULL
+  - id: e09
+    difficulty: easy
+    question: What is the average star rating across all reviews?
+    sql: SELECT ROUND(AVG(rating), 2) FROM reviews
+  - id: e10
+    difficulty: easy
+    question: How many orders were placed in 2024?
+    sql: SELECT COUNT(*) FROM orders WHERE order_date >= DATE '2024-01-01' AND order_date < DATE '2025-01-01'
+  - id: e11
+    difficulty: easy
+    question: How many employees are team leads?
+    sql: SELECT COUNT(*) FROM employees WHERE role = 'team_lead'
+  - id: e12
+    difficulty: easy
+    question: How many payments were made with each payment method?
+    sql: SELECT method, COUNT(*) FROM payments GROUP BY method
+  - id: e13
+    difficulty: easy
+    question: What are the 5 most expensive products by list price?
+    sql: SELECT name FROM products ORDER BY unit_price DESC LIMIT 5
+  - id: e14
+    difficulty: easy
+    question: How many inventory records are at or below their reorder level?
+    sql: SELECT COUNT(*) FROM inventory WHERE quantity_on_hand <= reorder_level
+  - id: e15
+    difficulty: easy
+    question: How many customer accounts are inactive?
+    sql: SELECT COUNT(*) FROM customers WHERE NOT is_active
+  - id: e16
+    difficulty: easy
+    question: How many urgent priority support tickets have been opened?
+    sql: SELECT COUNT(*) FROM support_tickets WHERE priority = 'urgent'
+  - id: e17
+    difficulty: easy
+    question: What is the total shipping cost charged on delivered orders?
+    sql: SELECT SUM(shipping_cost) FROM orders WHERE status = 'delivered'
+  - id: e18
+    difficulty: easy
+    question: How many suppliers are based in each country?
+    sql: SELECT country, COUNT(*) FROM suppliers GROUP BY country
+  - id: e19
+    difficulty: easy
+    question: What is the highest employee salary?
+    sql: SELECT MAX(salary) FROM employees
+  - id: e20
+    difficulty: easy
+    question: How many 1-star reviews are there?
+    sql: SELECT COUNT(*) FROM reviews WHERE rating = 1
+
+  # ------------------------------------------------------------------ medium: joins and grouping
+  - id: m01
+    difficulty: medium
+    question: What is our total revenue?
+    sql: |
+      SELECT ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled'
+  - id: m02
+    difficulty: medium
+    question: What is the total revenue for each sales channel?
+    sql: |
+      SELECT o.channel, ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY o.channel
+  - id: m03
+    difficulty: medium
+    question: How many customers do we have in each country?
+    sql: |
+      SELECT r.country, COUNT(*)
+      FROM customers c JOIN regions r ON r.region_id = c.region_id
+      GROUP BY r.country
+  - id: m04
+    difficulty: medium
+    question: How many orders were placed by customers in each region?
+    sql: |
+      SELECT r.name, COUNT(*)
+      FROM orders o JOIN customers c ON c.customer_id = o.customer_id
+      JOIN regions r ON r.region_id = c.region_id
+      GROUP BY r.name
+  - id: m05
+    difficulty: medium
+    question: What is the average review rating for each supplier's products?
+    sql: |
+      SELECT s.name, ROUND(AVG(rv.rating), 2)
+      FROM reviews rv JOIN products p ON p.product_id = rv.product_id
+      JOIN suppliers s ON s.supplier_id = p.supplier_id
+      GROUP BY s.name
+  - id: m06
+    difficulty: medium
+    question: Which payment method has collected the most money in total?
+    sql: SELECT method FROM payments GROUP BY method ORDER BY SUM(amount) DESC LIMIT 1
+  - id: m07
+    difficulty: medium
+    question: What is the average resolution time in hours of closed support tickets for each priority?
+    sql: |
+      SELECT priority, ROUND(AVG(EXTRACT(EPOCH FROM (closed_at - opened_at)) / 3600)::numeric, 2)
+      FROM support_tickets WHERE closed_at IS NOT NULL
+      GROUP BY priority
+  - id: m08
+    difficulty: medium
+    question: What is the average customer satisfaction score for each support ticket category?
+    sql: |
+      SELECT category, ROUND(AVG(satisfaction_score), 2)
+      FROM support_tickets WHERE satisfaction_score IS NOT NULL
+      GROUP BY category
+  - id: m09
+    difficulty: medium
+    question: Show the number of orders per month in 2025.
+    sql: |
+      SELECT DATE_TRUNC('month', order_date)::date AS month, COUNT(*)
+      FROM orders WHERE order_date >= DATE '2025-01-01' AND order_date < DATE '2026-01-01'
+      GROUP BY 1
+  - id: m10
+    difficulty: medium
+    question: What was the total revenue in each year?
+    sql: |
+      SELECT EXTRACT(YEAR FROM o.order_date)::int AS year,
+             ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY 1
+  - id: m11
+    difficulty: medium
+    question: How much revenue came from orders attributed to each marketing channel?
+    sql: |
+      SELECT mc.channel, ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN marketing_campaigns mc ON mc.campaign_id = o.campaign_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY mc.channel
+  - id: m12
+    difficulty: medium
+    question: How many orders did each customer segment place?
+    sql: |
+      SELECT c.segment, COUNT(*)
+      FROM orders o JOIN customers c ON c.customer_id = o.customer_id
+      GROUP BY c.segment
+  - id: m13
+    difficulty: medium
+    question: For each team lead, how many employees report directly to them? Show the lead's name.
+    sql: |
+      SELECT m.full_name, COUNT(*)
+      FROM employees e JOIN employees m ON m.employee_id = e.manager_id
+      GROUP BY m.employee_id, m.full_name
+  - id: m14
+    difficulty: medium
+    question: How many products have never been reviewed?
+    sql: |
+      SELECT COUNT(*) FROM products p
+      WHERE NOT EXISTS (SELECT 1 FROM reviews r WHERE r.product_id = p.product_id)
+  - id: m15
+    difficulty: medium
+    question: What is the total quantity on hand in each warehouse?
+    sql: SELECT warehouse, SUM(quantity_on_hand) FROM inventory GROUP BY warehouse
+  - id: m16
+    difficulty: medium
+    question: How many support tickets were handled by employees in each role?
+    sql: |
+      SELECT e.role, COUNT(*)
+      FROM support_tickets t JOIN employees e ON e.employee_id = t.assigned_employee_id
+      GROUP BY e.role
+  - id: m17
+    difficulty: medium
+    question: How many distinct customers placed at least one order in 2025?
+    sql: |
+      SELECT COUNT(DISTINCT customer_id) FROM orders
+      WHERE order_date >= DATE '2025-01-01' AND order_date < DATE '2026-01-01'
+  - id: m18
+    difficulty: medium
+    question: What percentage of all orders were returned?
+    sql: SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE status = 'returned') / COUNT(*), 2) FROM orders
+  - id: m19
+    difficulty: medium
+    question: How many orders were paid at least partly with a gift card?
+    sql: SELECT COUNT(DISTINCT order_id) FROM payments WHERE method = 'gift_card'
+  - id: m20
+    difficulty: medium
+    question: Which 5 product subcategories generated the most revenue?
+    sql: |
+      SELECT c.name
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN products p ON p.product_id = oi.product_id
+      JOIN categories c ON c.category_id = p.category_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY c.name
+      ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) DESC
+      LIMIT 5
+  - id: m21
+    difficulty: medium
+    question: What is the average salary for each employee role?
+    sql: SELECT role, ROUND(AVG(salary), 2) FROM employees GROUP BY role
+  - id: m22
+    difficulty: medium
+    question: How many reviews has each top-level product category received?
+    sql: |
+      SELECT parent.name, COUNT(*)
+      FROM reviews r JOIN products p ON p.product_id = r.product_id
+      JOIN categories c ON c.category_id = p.category_id
+      JOIN categories parent ON parent.category_id = c.parent_category_id
+      GROUP BY parent.name
+  - id: m23
+    difficulty: medium
+    question: Which marketing campaign had the largest budget?
+    sql: SELECT name FROM marketing_campaigns ORDER BY budget DESC LIMIT 1
+  - id: m24
+    difficulty: medium
+    question: How many orders were placed in each order status during 2023?
+    sql: |
+      SELECT status, COUNT(*) FROM orders
+      WHERE order_date >= DATE '2023-01-01' AND order_date < DATE '2024-01-01'
+      GROUP BY status
+
+  # ------------------------------------------------------------------ hard: multi-step logic
+  - id: h01
+    difficulty: hard
+    question: What is the total revenue for each top-level product category?
+    sql: |
+      SELECT parent.name, ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN products p ON p.product_id = oi.product_id
+      JOIN categories c ON c.category_id = p.category_id
+      JOIN categories parent ON parent.category_id = c.parent_category_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY parent.name
+  - id: h02
+    difficulty: hard
+    question: Who are the top 5 customers by total spend on items? Show their customer id and total.
+    sql: |
+      SELECT o.customer_id, ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2) AS total
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY o.customer_id ORDER BY total DESC LIMIT 5
+  - id: h03
+    difficulty: hard
+    question: Which month of 2024 had the highest revenue?
+    sql: |
+      SELECT DATE_TRUNC('month', o.order_date)::date
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'
+      GROUP BY 1 ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) DESC LIMIT 1
+  - id: h04
+    difficulty: hard
+    question: What was the total gross profit (item revenue minus product unit cost times quantity) in 2025?
+    sql: |
+      SELECT ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100) - oi.quantity * p.unit_cost), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN products p ON p.product_id = oi.product_id
+      WHERE o.status <> 'cancelled' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: h05
+    difficulty: hard
+    question: How many customers have placed at least one order but never opened a support ticket?
+    sql: |
+      SELECT COUNT(DISTINCT o.customer_id) FROM orders o
+      WHERE NOT EXISTS (SELECT 1 FROM support_tickets t WHERE t.customer_id = o.customer_id)
+  - id: h06
+    difficulty: hard
+    question: How many customers have placed more than 10 orders?
+    sql: |
+      SELECT COUNT(*) FROM (
+        SELECT customer_id FROM orders GROUP BY customer_id HAVING COUNT(*) > 10
+      ) t
+  - id: h07
+    difficulty: hard
+    question: Which products have an average rating below 3 with at least 20 reviews?
+    sql: |
+      SELECT p.name FROM reviews r JOIN products p ON p.product_id = r.product_id
+      GROUP BY p.product_id, p.name
+      HAVING COUNT(*) >= 20 AND AVG(r.rating) < 3
+  - id: h08
+    difficulty: hard
+    question: Which marketing campaign generated the most attributed revenue per dollar of budget?
+    sql: |
+      SELECT mc.name
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN marketing_campaigns mc ON mc.campaign_id = o.campaign_id
+      WHERE o.status <> 'cancelled'
+      GROUP BY mc.campaign_id, mc.name, mc.budget
+      ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) / mc.budget DESC
+      LIMIT 1
+  - id: h09
+    difficulty: hard
+    question: On average, how many days pass between a customer's signup and their first order?
+    sql: |
+      SELECT ROUND(AVG(first_order - c.signup_date), 2)
+      FROM customers c
+      JOIN (SELECT customer_id, MIN(order_date) AS first_order FROM orders GROUP BY customer_id) f
+        ON f.customer_id = c.customer_id
+  - id: h10
+    difficulty: hard
+    question: What percentage of 2025 revenue came from the mobile channel?
+    sql: |
+      SELECT ROUND(100 * SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) FILTER (WHERE o.channel = 'mobile')
+                   / SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      WHERE o.status <> 'cancelled' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: h11
+    difficulty: hard
+    question: Which top-level category has the highest share of its orders returned?
+    sql: |
+      WITH cat_orders AS (
+        SELECT DISTINCT parent.name AS category, o.order_id, o.status
+        FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+        JOIN products p ON p.product_id = oi.product_id
+        JOIN categories c ON c.category_id = p.category_id
+        JOIN categories parent ON parent.category_id = c.parent_category_id
+      )
+      SELECT category FROM cat_orders GROUP BY category
+      ORDER BY AVG(CASE WHEN status = 'returned' THEN 1.0 ELSE 0 END) DESC LIMIT 1
+  - id: h12
+    difficulty: hard
+    question: How many products are out of stock in every warehouse that stocks them?
+    sql: |
+      SELECT COUNT(*) FROM (
+        SELECT product_id FROM inventory GROUP BY product_id HAVING MAX(quantity_on_hand) = 0
+      ) t
+  - id: h13
+    difficulty: hard
+    question: What was the total revenue from customers located in India in 2025?
+    sql: |
+      SELECT ROUND(SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)), 2)
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN customers c ON c.customer_id = o.customer_id
+      JOIN regions r ON r.region_id = c.region_id
+      WHERE o.status <> 'cancelled' AND r.country = 'India'
+        AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: h14
+    difficulty: hard
+    question: How many new customers signed up in each year?
+    sql: SELECT EXTRACT(YEAR FROM signup_date)::int, COUNT(*) FROM customers GROUP BY 1
+  - id: h15
+    difficulty: hard
+    question: What is the average number of units per non-cancelled order for each sales channel?
+    sql: |
+      SELECT channel, ROUND(AVG(units), 2) FROM (
+        SELECT o.order_id, o.channel, SUM(oi.quantity) AS units
+        FROM orders o JOIN order_items oi ON oi.order_id = o.order_id
+        WHERE o.status <> 'cancelled'
+        GROUP BY o.order_id, o.channel
+      ) t GROUP BY channel
+  - id: h16
+    difficulty: hard
+    question: How many employees earn more than the average salary of their own role?
+    sql: |
+      SELECT COUNT(*) FROM employees e
+      WHERE e.salary > (SELECT AVG(salary) FROM employees x WHERE x.role = e.role)
+  - id: h17
+    difficulty: hard
+    question: What are the top 3 products by revenue in the Electronics category?
+    sql: |
+      SELECT p.name
+      FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+      JOIN products p ON p.product_id = oi.product_id
+      JOIN categories c ON c.category_id = p.category_id
+      JOIN categories parent ON parent.category_id = c.parent_category_id
+      WHERE o.status <> 'cancelled' AND parent.name = 'Electronics'
+      GROUP BY p.product_id, p.name
+      ORDER BY SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) DESC LIMIT 3
+  - id: h18
+    difficulty: hard
+    question: For each ticket priority, what percentage of closed tickets were resolved within 24 hours?
+    sql: |
+      SELECT priority,
+             ROUND(100.0 * COUNT(*) FILTER (WHERE closed_at - opened_at <= INTERVAL '24 hours') / COUNT(*), 2)
+      FROM support_tickets WHERE closed_at IS NOT NULL
+      GROUP BY priority
+  - id: h19
+    difficulty: hard
+    question: How many customers have spent more than $3,000 on items in total?
+    sql: |
+      SELECT COUNT(*) FROM (
+        SELECT o.customer_id
+        FROM order_items oi JOIN orders o ON o.order_id = oi.order_id
+        WHERE o.status <> 'cancelled'
+        GROUP BY o.customer_id
+        HAVING SUM(oi.quantity * oi.unit_price * (1 - oi.discount_pct / 100)) > 3000
+      ) t
+  - id: h20
+    difficulty: hard
+    question: Which support agent (not team lead) has handled the most tickets? Give their name.
+    sql: |
+      SELECT e.full_name
+      FROM support_tickets t JOIN employees e ON e.employee_id = t.assigned_employee_id
+      WHERE e.role <> 'team_lead'
+      GROUP BY e.employee_id, e.full_name
+      ORDER BY COUNT(*) DESC LIMIT 1
