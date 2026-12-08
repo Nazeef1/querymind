@@ -153,8 +153,14 @@ def cmd_eval(args) -> int:
         ]
     )
     if report["questions"] == 0:
-        print("FAILED: no question could be evaluated (LLM provider errors)")
-        return 1
+        # Every question hit a provider error (rate limit or outage): nothing was measured, so this
+        # says nothing about the code. Warn instead of failing the gate. Auth errors are not provider
+        # errors, so a missing or invalid key still fails below.
+        message = (
+            "No question could be evaluated: the LLM provider is rate limited or unavailable. Re-run later."
+        )
+        print(f"::warning::{message}" if os.environ.get("GITHUB_ACTIONS") else f"WARNING: {message}")
+        return 0
     if args.min_score is not None and report["execution_accuracy"] < args.min_score:
         print(f"FAILED: execution accuracy {report['execution_accuracy']} < {args.min_score}")
         return 1
