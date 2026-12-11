@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import time
 import uuid
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -15,7 +16,8 @@ from .guardrail import DIALECTS, check_sql
 
 
 class QueryResult(BaseModel):
-    sql: str
+    sql: str  # the SQL that ran
+    model_sql: str | None = None  # the SQL the model wrote, when privacy mode rewrote it
     columns: list[str]
     rows: list[list[Any]]
     row_count: int
@@ -73,8 +75,16 @@ class SQLExecutor:
         self.allowed_tables = allowed_tables
         self.dialect = DIALECTS.get(engine.dialect.name, engine.dialect.name)
 
-    def execute(self, sql: str) -> QueryResult:
+    def execute(self, sql: str, rewrite: Callable[[str], str] | None = None) -> QueryResult:
+        """Run one guarded SELECT. ``rewrite`` runs after the guardrail approved the SQL (privacy mode
+        uses it to put real values in place of tokens); its output is checked again before it runs."""
         guarded = check_sql(sql, dialect=self.dialect, allowed_tables=self.allowed_tables)
+        model_sql = None
+        if rewrite is not None:
+            rewritten = rewrite(guarded.sql)
+            if rewritten != guarded.sql:
+                model_sql = guarded.sql
+                guarded = check_sql(rewritten, dialect=self.dialect, allowed_tables=self.allowed_tables)
         start = time.perf_counter()
         is_pg = self.engine.dialect.name == "postgresql"
         is_sqlite = self.engine.dialect.name == "sqlite"
@@ -99,6 +109,7 @@ class SQLExecutor:
         rows = [[to_jsonable(v) for v in row] for row in fetched[: self.max_rows]]
         return QueryResult(
             sql=guarded.sql,
+            model_sql=model_sql,
             columns=columns,
             rows=rows,
             row_count=len(rows),

@@ -7,6 +7,7 @@ dict. Errors are returned to the model as ``{"error": ...}`` so it can correct i
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,6 +65,9 @@ class ToolContext:
     queries: list[ExecutedQuery] = field(default_factory=list)
     chart: dict[str, Any] | None = None
     submitted: SubmitAnswerArgs | None = None
+    # privacy mode: rewrite approved SQL before it runs, and filter rows before the model sees them
+    sql_rewriter: Callable[[str], str] | None = None
+    result_filter: Callable[[str, list[str], list[list[Any]]], list[list[Any]]] | None = None
 
     @property
     def successful_queries(self) -> list[ExecutedQuery]:
@@ -173,7 +177,7 @@ def run_tool(ctx: ToolContext, name: str, raw_args: str | dict | None) -> dict[s
 
 def _run_sql(ctx: ToolContext, sql: str) -> dict[str, Any]:
     try:
-        result = ctx.executor.execute(sql)
+        result = ctx.executor.execute(sql, rewrite=ctx.sql_rewriter)
     except GuardrailError as e:
         ctx.queries.append(ExecutedQuery(sql=sql, result=None, error=f"rejected: {e}"))
         return {"error": f"Query rejected by the read-only guardrail: {e}"}
@@ -182,6 +186,8 @@ def _run_sql(ctx: ToolContext, sql: str) -> dict[str, Any]:
         return {"error": f"Database error: {e}"}
     ctx.queries.append(ExecutedQuery(sql=sql, result=result))
     preview = result.rows[: ctx.preview_rows]
+    if ctx.result_filter is not None:
+        preview = ctx.result_filter(result.model_sql or result.sql, result.columns, preview)
     out: dict[str, Any] = {
         "query_number": len(ctx.successful_queries),
         "columns": result.columns,

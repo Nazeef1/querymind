@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from .config import Settings
 from .db import SQLExecutor
 from .schema_catalog import SchemaCatalog
+from .telco.privacy import PiiFilter, Vault
 from .tools import TOOL_SPECS, ToolContext, run_tool
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,9 @@ class AskResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     latency_ms: float = 0.0
     error: str | None = None
+    privacy: bool = False  # identifiers were tokenized and PII hidden from the model
+    tokens: dict[str, str] = Field(default_factory=dict)  # token -> identifier type
+    model_view: list[dict[str, Any]] = Field(default_factory=list)  # every message the model received
 
 
 def load_prompt(name: str) -> str:
@@ -78,6 +82,8 @@ class QueryMindAgent:
                 max_retries=6,  # free-tier rate limits: the SDK honours Retry-After
             )
         self.client = client
+        self.privacy = settings.is_telco and settings.privacy_mode
+        self.pii_filter = PiiFilter(catalog, executor.dialect) if self.privacy else None
 
     # ------------------------------------------------------------------ prompt
     def retrieve_tables(self, question: str) -> list[str]:
@@ -103,18 +109,27 @@ class QueryMindAgent:
     def domain_rules(self) -> str:
         if not self.settings.is_telco:
             return ""
-        return "\n\n" + load_prompt("telco.md")
+        rules = "\n\n" + load_prompt("telco.md")
+        if self.privacy:
+            rules += "\n\n" + load_prompt("telco_privacy.md")
+        return rules
 
     # ------------------------------------------------------------------ loop
     def ask(self, question: str) -> AskResponse:
         started = time.perf_counter()
-        tables = self.retrieve_tables(question)
+        vault = Vault() if self.privacy else None
+        model_question = vault.tokenize(question) if vault else question
+        tables = self.retrieve_tables(model_question)
         ctx = ToolContext(
             catalog=self.catalog, executor=self.executor, preview_rows=self.settings.preview_rows
         )
+        if vault is not None and self.pii_filter is not None:
+            dialect = self.executor.dialect
+            ctx.sql_rewriter = lambda sql: vault.detokenize_sql(sql, dialect)
+            ctx.result_filter = self.pii_filter.filter
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt(tables)},
-            {"role": "user", "content": question},
+            {"role": "user", "content": model_question + (vault.legend() if vault else "")},
         ]
         usage = Usage()
         steps: list[StepTrace] = []
@@ -177,7 +192,16 @@ class QueryMindAgent:
         else:
             error = error or f"Stopped after {self.settings.max_agent_steps} steps without a final answer."
 
-        return self._build_response(question, tables, ctx, steps, usage, error, started)
+        resp = self._build_response(question, tables, ctx, steps, usage, error, started)
+        resp.model_view = messages
+        resp.privacy = vault is not None
+        if vault is not None:
+            resp.tokens = dict(vault.types)
+            if resp.answer:
+                resp.answer = vault.detokenize_text(resp.answer)
+            resp.assumptions = [vault.detokenize_text(a) for a in resp.assumptions]
+            resp.follow_up_questions = [vault.detokenize_text(q) for q in resp.follow_up_questions]
+        return resp
 
     def _complete(self, messages: list[dict[str, Any]], force_answer: bool = False):
         tool_choice: Any = (
