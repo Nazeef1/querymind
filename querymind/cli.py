@@ -24,6 +24,40 @@ def cmd_seed(args) -> int:
     return 0
 
 
+def cmd_telco_seed(args) -> int:
+    from .telco import hub
+
+    if args.sqlite:
+        data = hub.seed_sqlite(args.sqlite, scale=args.scale, seed=args.seed)
+        urls = hub.sqlite_urls(args.sqlite)
+    else:
+        admin = args.admin_url or os.environ.get("QUERYMIND_ADMIN_URL")
+        if not admin:
+            print("Pass --admin-url (a superuser URL) or --sqlite DIR.", file=sys.stderr)
+            return 2
+        data = hub.seed_postgres(admin, scale=args.scale, seed=args.seed, fdw_host=args.fdw_host)
+        urls = hub.postgres_urls(admin)
+    for table, n in data.counts().items():
+        print(f"{table:<28}{n:>8,}")
+    print("\nSettings for the telco API (.env):")
+    print("QUERYMIND_DOMAIN=telco")
+    print(f"QUERYMIND_DATABASE_URL={urls['hub']}")
+    print(f"QUERYMIND_AUDIT_WRITE_URL={urls['audit_write']}")
+    print(f"QUERYMIND_AUDIT_READ_URL={urls['audit_read']}")
+    return 0
+
+
+def cmd_telco_stories(args) -> int:
+    from .telco.generator import generate
+
+    data = generate(scale=args.scale, seed=args.seed)
+    for name, items in data.stories.items():
+        print(f"\n{name} ({len(items)})")
+        for item in items[: args.limit]:
+            print("  " + json.dumps({k: v for k, v in item.items() if k != "person"}, default=str))
+    return 0
+
+
 def cmd_ask(args) -> int:
     from .service import build_services
 
@@ -188,6 +222,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--reader-role", default="querymind_reader", help="Postgres role to grant SELECT to")
     s.set_defaults(func=cmd_seed)
+
+    t = sub.add_parser("telco", help="telco demo: build the databases, list the planted stories")
+    tsub = t.add_subparsers(dest="telco_command", required=True)
+    ts = tsub.add_parser("seed", help="drop and rebuild the four source databases, the hub and the audit db")
+    ts.add_argument("--admin-url", help="superuser URL of the Postgres server (or QUERYMIND_ADMIN_URL)")
+    ts.add_argument("--sqlite", metavar="DIR", help="build SQLite files in DIR instead (tests, no Docker)")
+    ts.add_argument(
+        "--fdw-host", help="address the hub uses to reach the sources (default: the server's own)"
+    )
+    ts.add_argument("--scale", type=float, default=1.0)
+    ts.add_argument("--seed", type=int, default=7)
+    ts.set_defaults(func=cmd_telco_seed)
+    tst = tsub.add_parser("stories", help="print the identifiers of the planted demo stories")
+    tst.add_argument("--scale", type=float, default=1.0)
+    tst.add_argument("--seed", type=int, default=7)
+    tst.add_argument("--limit", type=int, default=3)
+    tst.set_defaults(func=cmd_telco_stories)
 
     a = sub.add_parser("ask", help="ask a question from the terminal")
     a.add_argument("question")
