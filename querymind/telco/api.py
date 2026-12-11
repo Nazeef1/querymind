@@ -39,6 +39,7 @@ class TelcoServices:
     pii: dict[str, set[str]]
     pii_filter: PiiFilter
     results: ResultCache = field(default_factory=lambda: ResultCache())
+    examples: dict[str, str] | None = None
 
 
 class ResultCache:
@@ -117,8 +118,8 @@ def mask_ask(resp: AskResponse, pii_filter: PiiFilter) -> AskResponse:
     r.assumptions = [mask_text(a) or "" for a in r.assumptions]
     r.follow_up_questions = [mask_text(q) or "" for q in r.follow_up_questions]
     r.question = mask_text(r.question) or ""
-    if r.chart:
-        r.chart = None  # charts carry raw rows; shown after a reveal
+    if r.chart and r.columns and any(flags):
+        r.chart = None  # the chart would carry PII values; it comes back with a reveal
     if not r.privacy:  # privacy off (benchmarks): the model saw raw values, mask them for display
         r.model_view = [{**m, "content": mask_text(m.get("content"))} for m in r.model_view]
     return r
@@ -156,7 +157,11 @@ def telco_router() -> APIRouter:
     @router.get("/api/telco/meta")
     def meta(request: Request):
         s = request.app.state.services
+        t = telco(request)
+        if t.examples is None:
+            t.examples = t.lookup.examples()
         return {
+            "examples": t.examples,
             "operators": OPERATORS,
             "reference_date": s.settings.reference_date,
             "privacy_mode": s.settings.privacy_mode,

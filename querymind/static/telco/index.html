@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QueryMind · Telco requests</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/telco/app.css">
+<script defer src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+<script defer src="/static/telco/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">QueryMind <span class="muted">· telco requests</span></div>
+  <nav id="nav">
+    <a href="#lookup" data-page="lookup">Lookup</a>
+    <a href="#ask" data-page="ask">Ask</a>
+    <a href="#audit" data-page="audit">Audit</a>
+    <a href="#systems" data-page="systems">Systems</a>
+  </nav>
+  <div class="context">
+    <label>Ticket <input id="ticket" placeholder="TCK-1042" autocomplete="off" spellcheck="false"></label>
+    <label>Operator <select id="operator"></select></label>
+    <span class="badge" id="privacy-badge" title="Identifiers are tokenized and PII is hidden before anything reaches the LLM">Privacy on</span>
+  </div>
+</header>
+<div class="demo-note" id="auth-note"></div>
+
+<main>
+  <!-- Lookup -->
+  <section id="page-lookup" class="page">
+    <form id="lookup-form" class="search">
+      <input id="identifier" placeholder="IC, mobile number in any format, account, ICCID, IMEI, port ref…" autocomplete="off" spellcheck="false">
+      <button>Look up</button>
+    </form>
+    <div class="hint">No LLM in this lane: the identifier is resolved through the identity index and fixed queries run against each system. <span id="lookup-examples"></span></div>
+    <div id="lookup-out"></div>
+  </section>
+
+  <!-- Ask -->
+  <section id="page-ask" class="page" hidden>
+    <form id="ask-form">
+      <textarea id="ask-text" rows="5" placeholder="Paste a request from the operator, or ask a question about the data…"></textarea>
+      <div class="row">
+        <button id="ask-intake" title="File the request, then use the lookup lane when it can, the agent otherwise">Submit request</button>
+        <button id="ask-agent" type="button" class="secondary" title="Skip intake and ask the agent directly">Ask the agent</button>
+        <span class="hint" id="ask-examples"></span>
+      </div>
+    </form>
+    <div id="ask-out"></div>
+  </section>
+
+  <!-- Audit -->
+  <section id="page-audit" class="page" hidden>
+    <form id="audit-form" class="filters">
+      <input id="audit-ticket" placeholder="Ticket ref" spellcheck="false">
+      <select id="audit-operator"><option value="">Any operator</option></select>
+      <select id="audit-lane">
+        <option value="">Any lane</option><option>lookup</option><option>ask</option><option>intake</option><option>reveal</option><option>audit</option>
+      </select>
+      <button>Filter</button>
+    </form>
+    <div class="hint">Append-only: the API writes with an INSERT-only role and reads with a SELECT-only role, and a trigger blocks updates and deletes. Viewing this log is logged too.</div>
+    <div id="audit-out"></div>
+  </section>
+
+  <!-- Systems -->
+  <section id="page-systems" class="page" hidden>
+    <form id="where-form" class="search">
+      <input id="where-q" placeholder="Where is … stored?  e.g. SIM serial number, outstanding balance, consent to share data" autocomplete="off">
+      <button>Search</button>
+    </form>
+    <div class="hint">Semantic search over the column descriptions. No LLM.</div>
+    <div id="where-out"></div>
+    <div id="systems-out"></div>
+  </section>
+</main>
+
+<dialog id="reveal-dialog">
+  <form method="dialog" id="reveal-form">
+    <h3>Reveal personal data</h3>
+    <p class="muted">The full values are shown once you give a reason. The reveal is written to the audit log with your name, the ticket and the reason.</p>
+    <textarea id="reveal-reason" rows="3" placeholder="e.g. Verifying the caller's identity for the port-out dispute" required minlength="8"></textarea>
+    <div class="row right">
+      <button value="cancel" class="secondary" formnovalidate>Cancel</button>
+      <button value="ok" id="reveal-ok">Reveal and log</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

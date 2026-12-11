@@ -240,6 +240,61 @@ class LookupService:
             conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(self.statement_timeout_ms)}")
         return conn
 
+    def examples(self) -> dict[str, str]:
+        """One identifier per planted story, found in the data (for the demo's "Try" buttons)."""
+        out: dict[str, str] = {}
+        with self._connect() as conn:
+            swaps = self._rows(conn, "SELECT msisdn, swapped_at FROM network.sim_swaps", {})
+            ports = self._rows(
+                conn,
+                "SELECT msisdn, requested_at FROM porting.port_requests WHERE direction = 'port_out' "
+                "ORDER BY requested_at DESC",
+                {},
+            )
+            port_at = {}
+            for p in map(_typed, ports):
+                port_at.setdefault(norm_msisdn(p["msisdn"]), []).append(p["requested_at"])
+            for s in sorted(map(_typed, swaps), key=lambda s: s["swapped_at"], reverse=True):
+                gaps = [t - s["swapped_at"] for t in port_at.get(norm_msisdn(s["msisdn"]), [])]
+                if any(timedelta(0) < g <= timedelta(hours=48) for g in gaps):
+                    e164 = norm_msisdn(s["msisdn"])
+                    out["sim_swap_port_out"] = "0" + e164[3:]  # as a caller would say it: 0123456789
+                    break
+            rejected = self._rows(
+                conn,
+                "SELECT i.source_value FROM identity.customer_identity i JOIN identity.customer_identity p "
+                "ON p.customer_id = i.customer_id WHERE p.id_type = 'port_ref' AND i.source_column = "
+                "'customers.ic_number' AND p.id_value IN (SELECT port_ref FROM porting.port_requests "
+                "WHERE rejection_reason = 'outstanding_balance') ORDER BY i.source_value",
+                {},
+            )
+            if rejected:
+                out["port_out_unpaid"] = rejected[0]["source_value"]
+                acct = self._rows(
+                    conn,
+                    "SELECT a.id_value FROM identity.customer_identity a JOIN identity.customer_identity i "
+                    "ON i.customer_id = a.customer_id WHERE i.source_value = :ic AND a.id_type = 'account' "
+                    "ORDER BY a.id_value",
+                    {"ic": rejected[0]["source_value"]},
+                )
+                if acct:
+                    out["account"] = acct[0]["id_value"]
+            dup = self._rows(
+                conn,
+                "SELECT id_value FROM identity.customer_identity WHERE id_type = 'crm_customer_id' "
+                "AND id_value <> CAST(customer_id AS VARCHAR(20)) ORDER BY id_value",
+                {},
+            )
+            if dup:
+                out["duplicate_crm"] = dup[0]["id_value"]
+            port = self._rows(
+                conn, "SELECT msisdn FROM porting.port_requests WHERE status = 'completed' ORDER BY port_ref", {}
+            )
+            if port:
+                out["porting_format"] = port[0]["msisdn"]
+            conn.rollback()
+        return out
+
     def resolve(self, candidates: list[Identifier]) -> list[tuple[int, str]]:
         found: dict[int, str] = {}
         with self._connect() as conn:
