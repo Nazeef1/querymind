@@ -89,3 +89,27 @@ def test_schema_search(catalog, question, expected):
 def test_related_tables(catalog):
     assert "orders" in catalog.related_tables(["order_items"])
     assert "products" in catalog.related_tables(["order_items"])
+
+
+def test_telco_catalog_reads_every_schema(telco_dir):
+    from querymind.telco.hub import make_hub_engine, sqlite_urls
+
+    engine = make_hub_engine(sqlite_urls(telco_dir.path)["hub"])
+    cat = SchemaCatalog.from_engine(engine, PROJECT_ROOT / "data" / "telco_descriptions.yaml")
+    assert {
+        "identity.customer_identity",
+        "crm.customers",
+        "billing.invoices",
+        "porting.port_requests",
+    } <= set(cat.tables)
+    assert cat.schemas == {"identity", "crm", "billing", "network", "porting"}
+    customers = cat.tables["crm.customers"]
+    ic = next(c for c in customers.columns if c.name == "ic_number")
+    assert ic.pii and ic.values is None  # PII is never sampled
+    assert "billing.accounts.id_no via norm_ic()" in ic.links
+    status = next(c for c in customers.columns if c.name == "status")
+    assert not status.pii and status.values == ["active", "inactive"]
+    assert "PII | LINKS" in cat.render(["crm.customers"])
+    assert "billing.accounts" in cat.related_tables(["crm.customers"])
+    assert cat.pii_columns()["billing.accounts"] == {"id_no", "account_name"}
+    engine.dispose()

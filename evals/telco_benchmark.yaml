@@ -1,0 +1,275 @@
+# QueryMind telco benchmark: questions with gold PostgreSQL queries over the telco hub
+# (`querymind telco seed`, scale 1.0, seed 7). Scored by execution accuracy like the e-commerce benchmark.
+#
+# Questions mix the ways requests really arrive: identifiers in different formats than the system
+# stores them, one customer across several systems, and questions over all customers.
+# Conventions (documented in data/telco_descriptions.yaml): today is 2026-11-30; outstanding =
+# amount_due - amount_paid on invoices not 'paid'; overdue = not 'paid' and due_date before today.
+# Tags: lookup (one customer), messy_id (identifier written differently from storage), cross_system.
+questions:
+  # ------------------------------------------------------------------ easy: one system
+  - id: te01
+    difficulty: easy
+    question: How many customer records are there in the CRM?
+    sql: SELECT COUNT(*) FROM crm.customers
+  - id: te02
+    difficulty: easy
+    question: How many port-out requests were rejected?
+    sql: SELECT COUNT(*) FROM porting.port_requests WHERE direction = 'port_out' AND status = 'rejected'
+  - id: te03
+    difficulty: easy
+    question: How many SIM swaps were done in a store?
+    sql: SELECT COUNT(*) FROM network.sim_swaps WHERE channel = 'store'
+  - id: te04
+    difficulty: easy
+    question: How many active lines are on prepaid plans?
+    sql: >-
+      SELECT COUNT(*) FROM billing.subscriptions s JOIN billing.plans p ON p.plan_code = s.plan_code
+      WHERE s.status = 'active' AND p.plan_type = 'prepaid'
+  - id: te05
+    difficulty: easy
+    question: Which plan has the most active lines? Give the plan name and the number of lines.
+    sql: >-
+      SELECT p.plan_name, COUNT(*) FROM billing.subscriptions s JOIN billing.plans p ON p.plan_code = s.plan_code
+      WHERE s.status = 'active' GROUP BY p.plan_name ORDER BY COUNT(*) DESC LIMIT 1
+  - id: te06
+    difficulty: easy
+    tags: [lookup]
+    question: What is the status of port request MNP-261109-24451?
+    sql: SELECT status FROM porting.port_requests WHERE port_ref = 'MNP-261109-24451'
+  - id: te07
+    difficulty: easy
+    question: Which operator received the most completed port-outs from us? Give the operator name and the count.
+    sql: >-
+      SELECT o.operator_name, COUNT(*) FROM porting.port_requests p
+      JOIN porting.operators o ON o.operator_code = p.recipient_operator
+      WHERE p.direction = 'port_out' AND p.status = 'completed'
+      GROUP BY o.operator_name ORDER BY COUNT(*) DESC LIMIT 1
+  - id: te08
+    difficulty: easy
+    question: How many CRM customer records have consented to third-party disclosure?
+    sql: >-
+      SELECT COUNT(DISTINCT customer_id) FROM crm.consents
+      WHERE consent_type = 'third_party_disclosure' AND granted
+  - id: te09
+    difficulty: easy
+    tags: [lookup]
+    question: What plan code and status does each line on account ACC10269374 have?
+    sql: SELECT plan_code, status FROM billing.subscriptions WHERE account_no = 'ACC10269374'
+  - id: te10
+    difficulty: easy
+    tags: [lookup]
+    question: What is the total amount paid by account ACC46147660 in 2026?
+    sql: >-
+      SELECT SUM(amount) FROM billing.payments
+      WHERE account_no = 'ACC46147660' AND paid_at >= '2026-01-01' AND paid_at < '2027-01-01'
+  - id: te11
+    difficulty: easy
+    question: How many Apple handsets were seen on the network?
+    sql: SELECT COUNT(*) FROM network.devices WHERE brand = 'Apple'
+  - id: te12
+    difficulty: easy
+    question: How many SIM swaps were made because the SIM was stolen?
+    sql: SELECT COUNT(*) FROM network.sim_swaps WHERE reason = 'stolen'
+
+  # ------------------------------------------------------------------ medium: one customer or two tables
+  - id: tm01
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: How many SIM swaps has the number 011-0069 3160 had?
+    sql: SELECT COUNT(*) FROM network.sim_swaps WHERE norm_msisdn(msisdn) = '+601100693160'
+  - id: tm02
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: When was the SIM for +60 19-381 4454 last swapped?
+    sql: SELECT MAX(swapped_at) FROM network.sim_swaps WHERE norm_msisdn(msisdn) = '+60193814454'
+  - id: tm03
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: Which billing account numbers does the customer with IC 800106-05-5922 hold?
+    sql: SELECT account_no FROM billing.accounts WHERE norm_ic(id_no) = '800106055922'
+  - id: tm04
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: What is the total outstanding amount on the billing accounts of the customer with IC 000531-42-0254?
+    sql: >-
+      SELECT SUM(i.amount_due - i.amount_paid) FROM billing.invoices i
+      JOIN billing.accounts a ON a.account_no = i.account_no
+      WHERE norm_ic(a.id_no) = '000531420254' AND i.status <> 'paid'
+  - id: tm05
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: Why was the port-out of 01133547396 rejected?
+    sql: >-
+      SELECT rejection_reason FROM porting.port_requests
+      WHERE norm_msisdn(msisdn) = '+601133547396' AND status = 'rejected'
+  - id: tm06
+    difficulty: medium
+    tags: [lookup]
+    question: How many lines does the customer with passport number K12349147 have in billing, and how many of them are active?
+    sql: >-
+      SELECT COUNT(*), COUNT(*) FILTER (WHERE s.status = 'active') FROM billing.subscriptions s
+      JOIN billing.accounts a ON a.account_no = s.account_no WHERE norm_ic(a.id_no) = 'K12349147'
+  - id: tm07
+    difficulty: medium
+    tags: [lookup]
+    question: Which mobile number has the handset with IMEI 354854242395368 been used with?
+    sql: SELECT msisdn FROM network.devices WHERE imei = '354854242395368'
+  - id: tm08
+    difficulty: medium
+    tags: [lookup]
+    question: Which CRM customer ids belong to the same person as CRM customer 105001?
+    sql: >-
+      SELECT CAST(id_value AS INTEGER) FROM identity.customer_identity
+      WHERE id_type = 'crm_customer_id' AND customer_id = (
+        SELECT customer_id FROM identity.customer_identity WHERE id_type = 'crm_customer_id' AND id_value = '105001')
+  - id: tm09
+    difficulty: medium
+    tags: [lookup, messy_id]
+    question: How many contacts were logged in CRM for the customer with IC 570705331112 in 2026, across all their CRM records?
+    sql: >-
+      SELECT COUNT(*) FROM crm.contact_history h JOIN crm.customers c ON c.customer_id = h.customer_id
+      WHERE norm_ic(c.ic_number) = '570705331112' AND h.contact_at >= '2026-01-01'
+  - id: tm10
+    difficulty: medium
+    tags: [lookup]
+    question: Which number does legacy subscriber id SUB589168739 belong to, and to which operator was it ported?
+    sql: >-
+      SELECT p.msisdn, o.operator_name FROM porting.port_requests p
+      JOIN porting.operators o ON o.operator_code = p.recipient_operator WHERE p.legacy_subscriber_id = 'SUB589168739'
+  - id: tm11
+    difficulty: medium
+    tags: [lookup]
+    question: What is the status of the SIM with ICCID 8960990037345929872 and when was it deactivated?
+    sql: SELECT status, deactivated_at FROM network.sims WHERE iccid = '8960990037345929872'
+  - id: tm12
+    difficulty: medium
+    tags: [lookup]
+    question: How many invoices of account ACC46147660 are overdue?
+    sql: >-
+      SELECT COUNT(*) FROM billing.invoices
+      WHERE account_no = 'ACC46147660' AND status <> 'paid' AND due_date < '2026-11-30'
+  - id: tm13
+    difficulty: medium
+    question: How many people have more than one CRM record?
+    sql: >-
+      SELECT COUNT(*) FROM (SELECT norm_ic(ic_number) FROM crm.customers GROUP BY norm_ic(ic_number)
+      HAVING COUNT(*) > 1) d
+  - id: tm14
+    difficulty: medium
+    question: What was the total amount of prepaid reloads in October 2026?
+    sql: >-
+      SELECT SUM(amount) FROM billing.payments
+      WHERE payment_type = 'prepaid_reload' AND paid_at >= '2026-10-01' AND paid_at < '2026-11-01'
+  - id: tm15
+    difficulty: medium
+    question: How many numbers were ported in to us from each operator? Give the operator name and the count.
+    sql: >-
+      SELECT o.operator_name, COUNT(*) FROM porting.port_requests p
+      JOIN porting.operators o ON o.operator_code = p.donor_operator
+      WHERE p.direction = 'port_in' AND p.status = 'completed' GROUP BY o.operator_name
+  - id: tm16
+    difficulty: medium
+    question: How many completed port-outs were there per month in 2026?
+    sql: >-
+      SELECT DATE_TRUNC('month', completed_at)::date AS month, COUNT(*) FROM porting.port_requests
+      WHERE direction = 'port_out' AND status = 'completed' AND completed_at >= '2026-01-01'
+      GROUP BY 1
+
+  # ------------------------------------------------------------------ hard: across systems
+  - id: th01
+    difficulty: hard
+    tags: [cross_system]
+    question: How many SIM swaps were followed by a port-out request of the same number within 48 hours?
+    sql: >-
+      SELECT COUNT(*) FROM network.sim_swaps s
+      JOIN porting.port_requests p ON norm_msisdn(p.msisdn) = norm_msisdn(s.msisdn)
+      WHERE p.direction = 'port_out' AND p.requested_at > s.swapped_at
+        AND p.requested_at <= s.swapped_at + INTERVAL '48 hours'
+  - id: th02
+    difficulty: hard
+    tags: [cross_system]
+    question: >-
+      List the port references of port-out requests made within 48 hours after a SIM swap of the same number,
+      with the hours between the swap and the request rounded to one decimal.
+    sql: >-
+      SELECT p.port_ref, ROUND(EXTRACT(EPOCH FROM (p.requested_at - s.swapped_at)) / 3600, 1)
+      FROM network.sim_swaps s JOIN porting.port_requests p ON norm_msisdn(p.msisdn) = norm_msisdn(s.msisdn)
+      WHERE p.direction = 'port_out' AND p.requested_at > s.swapped_at
+        AND p.requested_at <= s.swapped_at + INTERVAL '48 hours'
+  - id: th03
+    difficulty: hard
+    tags: [cross_system]
+    question: >-
+      For each port-out rejected because of an outstanding balance, what is the customer's total outstanding
+      amount across all of their billing accounts? Give the port reference and the amount.
+    sql: >-
+      SELECT p.port_ref, SUM(i.amount_due - i.amount_paid)
+      FROM porting.port_requests p
+      JOIN identity.customer_identity ip ON ip.id_type = 'port_ref' AND ip.id_value = p.port_ref
+      JOIN identity.customer_identity ia ON ia.customer_id = ip.customer_id AND ia.id_type = 'account'
+      JOIN billing.invoices i ON i.account_no = ia.id_value
+      WHERE p.rejection_reason = 'outstanding_balance' AND i.status <> 'paid'
+      GROUP BY p.port_ref
+  - id: th04
+    difficulty: hard
+    tags: [cross_system]
+    question: How many customers hold both a postpaid and a prepaid billing account?
+    sql: >-
+      SELECT COUNT(*) FROM (
+        SELECT ia.customer_id FROM identity.customer_identity ia
+        JOIN billing.accounts a ON a.account_no = ia.id_value
+        WHERE ia.id_type = 'account' GROUP BY ia.customer_id HAVING COUNT(DISTINCT a.account_type) = 2) x
+  - id: th05
+    difficulty: hard
+    tags: [cross_system]
+    question: How many distinct customers logged a complaint in CRM within 3 days after one of their numbers was ported out?
+    sql: >-
+      SELECT COUNT(DISTINCT im.customer_id) FROM porting.port_requests p
+      JOIN identity.customer_identity im ON im.id_type = 'msisdn' AND im.id_value = norm_msisdn(p.msisdn)
+      JOIN identity.customer_identity ic ON ic.customer_id = im.customer_id AND ic.id_type = 'crm_customer_id'
+      JOIN crm.contact_history h ON h.customer_id = CAST(ic.id_value AS INTEGER)
+      WHERE p.direction = 'port_out' AND p.status = 'completed' AND h.reason = 'complaint'
+        AND h.contact_at > p.completed_at AND h.contact_at <= p.completed_at + INTERVAL '3 days'
+  - id: th06
+    difficulty: hard
+    tags: [cross_system]
+    question: How many lines that are active in billing have no active SIM in the network inventory?
+    sql: >-
+      SELECT COUNT(*) FROM billing.subscriptions s WHERE s.status = 'active' AND NOT EXISTS (
+        SELECT 1 FROM network.sims n WHERE norm_msisdn(n.msisdn) = norm_msisdn(s.service_no) AND n.status = 'active')
+  - id: th07
+    difficulty: hard
+    tags: [cross_system]
+    question: Which handset brand was seen most often on numbers that were ported out? Give the brand and the number of handsets.
+    sql: >-
+      SELECT d.brand, COUNT(*) FROM network.devices d
+      JOIN porting.port_requests p ON norm_msisdn(p.msisdn) = norm_msisdn(d.msisdn)
+      WHERE p.direction = 'port_out' AND p.status = 'completed'
+      GROUP BY d.brand ORDER BY COUNT(*) DESC LIMIT 1
+  - id: th08
+    difficulty: hard
+    tags: [lookup, messy_id, cross_system]
+    question: How many hours passed between the SIM swap and the port-out request on 019-381 4454? Round to one decimal.
+    sql: >-
+      SELECT ROUND(EXTRACT(EPOCH FROM (p.requested_at - s.swapped_at)) / 3600, 1)
+      FROM network.sim_swaps s JOIN porting.port_requests p ON norm_msisdn(p.msisdn) = norm_msisdn(s.msisdn)
+      WHERE norm_msisdn(s.msisdn) = '+60193814454' AND p.direction = 'port_out'
+  - id: th09
+    difficulty: hard
+    tags: [cross_system]
+    question: How many distinct customers have a rejected port-out request and overdue invoices?
+    sql: >-
+      SELECT COUNT(DISTINCT ip.customer_id) FROM porting.port_requests p
+      JOIN identity.customer_identity ip ON ip.id_type = 'port_ref' AND ip.id_value = p.port_ref
+      JOIN identity.customer_identity ia ON ia.customer_id = ip.customer_id AND ia.id_type = 'account'
+      JOIN billing.invoices i ON i.account_no = ia.id_value
+      WHERE p.status = 'rejected' AND i.status <> 'paid' AND i.due_date < '2026-11-30'
+  - id: th10
+    difficulty: hard
+    tags: [cross_system]
+    question: On average, how many billing lines does each customer have? Count lines through the identity index and round to 2 decimals.
+    sql: >-
+      SELECT ROUND(AVG(n), 2) FROM (
+        SELECT customer_id, COUNT(DISTINCT id_value) AS n FROM identity.customer_identity
+        WHERE id_type = 'msisdn' AND source_system = 'billing' GROUP BY customer_id) x

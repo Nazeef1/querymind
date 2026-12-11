@@ -33,7 +33,7 @@ querymind = "querymind.cli:main"
 include = ["querymind*"]
 
 [tool.setuptools.package-data]
-querymind = ["prompts/*.md", "static/*"]
+querymind = ["prompts/*.md", "static/*", "static/telco/*"]
 
 [tool.ruff]
 line-length = 110

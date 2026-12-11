@@ -1,0 +1,221 @@
+# Business descriptions for the telco hub (QUERYMIND_DOMAIN=telco). They are embedded for schema
+# retrieval, shown to the model next to the column types, and power "where is X stored?".
+#
+# schemas: the hub schemas to introspect, in display order. Tables are named schema.table.
+# pii: true marks columns whose values identify a person. Their values are never sampled into the
+#      prompt, and in privacy mode the model sees them as <hidden>.
+# joins: links between columns that have no foreign key (foreign tables never do, and links between
+#        systems never did). `via` names the function to apply to both sides.
+schemas: [identity, crm, billing, network, porting]
+# always_include: tables put in every prompt on top of the retrieved ones. The identity index is the
+#                 join hub of every cross-system question.
+always_include: [identity.customer_identity]
+
+tables:
+  identity.customer_identity:
+    description: >-
+      Every identifier of every customer found in any system, one row per (customer, identifier, source).
+      Built by matching IC numbers and mobile numbers across systems. Start here to find a customer from
+      a mobile number, IC, account number, ICCID, IMSI, IMEI, port reference or legacy subscriber id.
+    columns:
+      customer_id: Canonical customer id (the lowest crm.customers.customer_id of that person; duplicate CRM records share it).
+      id_type: Kind of identifier.
+      id_value:
+        description: >-
+          Normalized identifier: mobile numbers in E.164 ('+60123456789'), IC numbers as digits only,
+          account numbers like 'ACC12345678', CRM customer ids as text.
+        pii: true
+      source_system: System the identifier was found in.
+      source_column: Table and column it was found in.
+      source_value:
+        description: The identifier exactly as the source system stores it.
+        pii: true
+
+  crm.customers:
+    description: >-
+      CRM customer master: one row per customer registration. The same person can be registered twice
+      (duplicates have the same IC, sometimes typed without dashes, and a differently spelled name).
+    columns:
+      customer_id: Primary key (CRM customer id).
+      full_name: {description: Customer full name as registered., pii: true}
+      ic_number: {description: "MyKad number with dashes (YYMMDD-PB-###G) or passport number for foreigners.", pii: true}
+      date_of_birth: {description: Date of birth., pii: true}
+      gender: "'M' or 'F'."
+      nationality: Country of nationality.
+      email: {description: Contact email address., pii: true}
+      mobile_no: {description: "Primary contact mobile number in E.164 format ('+60123456789').", pii: true}
+      address_line: {description: Street address., pii: true}
+      city: City of the address.
+      state: Malaysian state or federal territory of the address.
+      postcode: Postcode of the address.
+      customer_since: Date the customer first opened an account.
+      status: "'active' when the customer still has a live line, otherwise 'inactive'."
+
+  crm.contact_history:
+    description: Every interaction with a customer (calls, store visits, chats, emails).
+    columns:
+      contact_id: Primary key.
+      customer_id: CRM customer the contact was logged against.
+      contact_at: When the contact happened (local time).
+      channel: How the customer contacted us.
+      reason: Reason for the contact.
+      outcome: Result of the contact.
+      agent_id: Staff id of the agent who handled it.
+      notes: Free-text note by the agent.
+
+  crm.consents:
+    description: Customer consent choices for marketing and data sharing. Check these before disclosing data to third parties.
+    columns:
+      consent_id: Primary key.
+      customer_id: CRM customer.
+      consent_type: What the consent covers.
+      granted: True when the customer gave consent.
+      recorded_at: When the choice was recorded.
+
+  billing.plans:
+    description: Price plans (postpaid and prepaid).
+    columns:
+      plan_code: Primary key.
+      plan_name: Marketing name of the plan.
+      plan_type: "'postpaid' or 'prepaid'."
+      monthly_fee: Monthly fee in RM before tax (for prepaid, the price of a 30-day pass).
+      data_gb: Data allowance in GB per month; 999 means unlimited.
+
+  billing.accounts:
+    description: Billing accounts. A customer can hold several accounts; a postpaid account can have several lines.
+    columns:
+      account_no: Primary key, e.g. 'ACC12345678'.
+      id_no: {description: IC or passport number of the account holder without dashes ('850312145671')., pii: true}
+      account_name: {description: Account holder name in upper case., pii: true}
+      account_type: "'postpaid' or 'prepaid'."
+      opened_on: Date the account was opened.
+      status: "'active', 'suspended' (usually for non-payment) or 'closed' (no live lines)."
+      credit_class: "Credit rating: 'A' best to 'C' worst; 'P' for prepaid."
+
+  billing.subscriptions:
+    description: Mobile lines (services) on a billing account, one row per line.
+    columns:
+      subscription_id: Primary key.
+      account_no: Billing account the line belongs to.
+      service_no: {description: "Mobile number in local format without country code ('0123456789').", pii: true}
+      plan_code: Price plan of the line.
+      start_date: Date the line started on this network.
+      end_date: Date the line ended (null while active).
+      status: "'active', 'terminated' (cancelled) or 'ported_out' (moved to another operator)."
+
+  billing.invoices:
+    description: >-
+      Monthly invoices of postpaid accounts. Outstanding amount = amount_due - amount_paid. An invoice is
+      overdue when status is not 'paid' and due_date has passed.
+    columns:
+      invoice_no: Primary key.
+      account_no: Billing account invoiced.
+      bill_period: First day of the month billed.
+      issue_date: Date the invoice was issued.
+      due_date: Payment due date.
+      amount_due: Total invoice amount in RM including 8% service tax.
+      amount_paid: Amount paid so far in RM.
+      status: "'paid', 'partially_paid' or 'unpaid'."
+
+  billing.payments:
+    description: Payments received, both postpaid bill payments and prepaid reloads.
+    columns:
+      payment_id: Primary key.
+      account_no: Billing account that paid.
+      invoice_no: Invoice the payment settles (null for prepaid reloads).
+      paid_at: When the payment was received.
+      amount: Amount in RM.
+      method: Payment method.
+      payment_type: "'bill_payment' (postpaid) or 'prepaid_reload'."
+
+  network.sims:
+    description: SIM cards (physical and eSIM) issued for each mobile number, including replaced ones.
+    columns:
+      iccid: {description: SIM serial number (ICCID)., pii: true}
+      imsi: {description: Subscriber identity on the network (IMSI)., pii: true}
+      msisdn: {description: "Mobile number with country code, no plus sign ('60123456789').", pii: true}
+      sim_type: "'physical' or 'esim'."
+      status: "'active', 'replaced' (after a SIM swap) or 'deactivated' (line ended)."
+      activated_at: When the SIM went live.
+      deactivated_at: When the SIM stopped working (null while active).
+
+  network.sim_swaps:
+    description: SIM replacements, when a number moves to a new SIM card. A swap shortly before a port-out is a known fraud pattern.
+    columns:
+      swap_id: Primary key.
+      msisdn: {description: "Mobile number with country code, no plus sign ('60123456789').", pii: true}
+      old_iccid: {description: ICCID of the SIM that was replaced., pii: true}
+      new_iccid: {description: ICCID of the new SIM., pii: true}
+      swapped_at: When the swap happened.
+      channel: Where the swap was done.
+      reason: Reason given for the swap.
+      store_code: Store that did the swap (null when not done in a store).
+
+  network.devices:
+    description: Handsets seen on the network for each number (by IMEI), with the first and last time seen.
+    columns:
+      device_id: Primary key.
+      imei: {description: Handset serial number (IMEI)., pii: true}
+      msisdn: {description: "Mobile number with country code, no plus sign ('60123456789').", pii: true}
+      brand: Handset brand.
+      model: Handset model.
+      first_seen: First time the handset was seen with this number.
+      last_seen: Last time the handset was seen with this number.
+
+  network.activations:
+    description: Activation events of numbers on SIMs (new lines, port-ins, SIM swaps).
+    columns:
+      activation_id: Primary key.
+      msisdn: {description: "Mobile number with country code, no plus sign ('60123456789').", pii: true}
+      iccid: {description: SIM activated., pii: true}
+      activated_at: When the activation happened.
+      activation_type: Kind of activation.
+      dealer_code: Dealer or store that activated it ('ONLINE' for self-service).
+
+  porting.operators:
+    description: Mobile operators taking part in number portability. MRB (Merbok Mobile) is our network.
+    columns:
+      operator_code: Primary key.
+      operator_name: Operator name.
+
+  porting.port_requests:
+    description: >-
+      Mobile number portability requests in the last 12 months. port_out moves a number from us (MRB) to
+      another operator; port_in moves a number to us.
+    columns:
+      port_ref: Primary key, e.g. 'MNP-261109-24451'.
+      msisdn: {description: "Mobile number as written on the porting form ('+60 12-345 6789').", pii: true}
+      direction: "'port_out' or 'port_in'."
+      donor_operator: Operator the number leaves.
+      recipient_operator: Operator the number moves to.
+      subscriber_id_no: {description: IC or passport number as typed on the request (with or without dashes)., pii: true}
+      legacy_subscriber_id: {description: "Subscriber id from the pre-2019 system ('SUB123456789'), only for older lines.", pii: true}
+      requested_at: When the request was submitted.
+      completed_at: When the number moved (null unless completed).
+      status: "'completed', 'rejected', 'pending' or 'cancelled'."
+      rejection_reason: Why a request was rejected (null otherwise).
+
+joins:
+  # across systems: identifiers are written differently, so compare through the normalizing functions
+  - {left: crm.customers.ic_number, right: billing.accounts.id_no, via: norm_ic}
+  - {left: crm.customers.mobile_no, right: billing.subscriptions.service_no, via: norm_msisdn}
+  - {left: billing.subscriptions.service_no, right: network.sims.msisdn, via: norm_msisdn}
+  - {left: billing.subscriptions.service_no, right: network.sim_swaps.msisdn, via: norm_msisdn}
+  - {left: billing.subscriptions.service_no, right: network.devices.msisdn, via: norm_msisdn}
+  - {left: billing.subscriptions.service_no, right: network.activations.msisdn, via: norm_msisdn}
+  - {left: billing.subscriptions.service_no, right: porting.port_requests.msisdn, via: norm_msisdn}
+  - {left: network.sim_swaps.msisdn, right: porting.port_requests.msisdn, via: norm_msisdn}
+  - {left: identity.customer_identity.customer_id, right: crm.customers.customer_id}
+  # inside one system (the source databases declare no foreign keys either)
+  - {left: crm.contact_history.customer_id, right: crm.customers.customer_id}
+  - {left: crm.consents.customer_id, right: crm.customers.customer_id}
+  - {left: billing.subscriptions.account_no, right: billing.accounts.account_no}
+  - {left: billing.subscriptions.plan_code, right: billing.plans.plan_code}
+  - {left: billing.invoices.account_no, right: billing.accounts.account_no}
+  - {left: billing.payments.invoice_no, right: billing.invoices.invoice_no}
+  - {left: billing.payments.account_no, right: billing.accounts.account_no}
+  - {left: network.sim_swaps.old_iccid, right: network.sims.iccid}
+  - {left: network.sim_swaps.new_iccid, right: network.sims.iccid}
+  - {left: network.activations.iccid, right: network.sims.iccid}
+  - {left: porting.port_requests.donor_operator, right: porting.operators.operator_code}
+  - {left: porting.port_requests.recipient_operator, right: porting.operators.operator_code}

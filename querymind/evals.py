@@ -139,7 +139,7 @@ def eval_retrieval(
     full_hits, table_recalls, misses = 0, [], []
     for item in items:
         gold_tables = tables_in_query(item.sql, dialect=dialect)
-        retrieved = {h.name for h in catalog.search(item.question, k=k)}
+        retrieved = {h.name for h in catalog.search(item.question, k=k)} | set(catalog.pinned)
         found = gold_tables & retrieved
         table_recalls.append(len(found) / len(gold_tables))
         if found == gold_tables:

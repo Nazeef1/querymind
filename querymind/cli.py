@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import PROJECT_ROOT, get_settings
 
 DEFAULT_BENCHMARK = PROJECT_ROOT / "evals" / "benchmark.yaml"
+TELCO_BENCHMARK = PROJECT_ROOT / "evals" / "telco_benchmark.yaml"
 
 
 def cmd_seed(args) -> int:
@@ -21,6 +22,40 @@ def cmd_seed(args) -> int:
     counts = create_and_seed(make_engine(url), scale=args.scale, seed=args.seed, reader_role=args.reader_role)
     for table, n in counts.items():
         print(f"{table:<22}{n:>8,}")
+    return 0
+
+
+def cmd_telco_seed(args) -> int:
+    from .telco import hub
+
+    if args.sqlite:
+        data = hub.seed_sqlite(args.sqlite, scale=args.scale, seed=args.seed)
+        urls = hub.sqlite_urls(args.sqlite)
+    else:
+        admin = args.admin_url or os.environ.get("QUERYMIND_ADMIN_URL")
+        if not admin:
+            print("Pass --admin-url (a superuser URL) or --sqlite DIR.", file=sys.stderr)
+            return 2
+        data = hub.seed_postgres(admin, scale=args.scale, seed=args.seed, fdw_host=args.fdw_host)
+        urls = hub.postgres_urls(admin)
+    for table, n in data.counts().items():
+        print(f"{table:<28}{n:>8,}")
+    print("\nSettings for the telco API (.env):")
+    print("QUERYMIND_DOMAIN=telco")
+    print(f"QUERYMIND_DATABASE_URL={urls['hub']}")
+    print(f"QUERYMIND_AUDIT_WRITE_URL={urls['audit_write']}")
+    print(f"QUERYMIND_AUDIT_READ_URL={urls['audit_read']}")
+    return 0
+
+
+def cmd_telco_stories(args) -> int:
+    from .telco.generator import generate
+
+    data = generate(scale=args.scale, seed=args.seed)
+    for name, items in data.stories.items():
+        print(f"\n{name} ({len(items)})")
+        for item in items[: args.limit]:
+            print("  " + json.dumps({k: v for k, v in item.items() if k != "person"}, default=str))
     return 0
 
 
@@ -65,7 +100,11 @@ def cmd_eval(args) -> int:
     settings = get_settings()
     if args.no_retrieval:
         settings = settings.model_copy(update={"schema_retrieval": False})
-    items = load_benchmark(args.benchmark)
+    if args.privacy:
+        settings = settings.model_copy(update={"privacy_mode": args.privacy == "on"})
+    if args.kind in ("identity", "latency"):
+        return _telco_eval(args, settings)
+    items = load_benchmark(args.benchmark or (TELCO_BENCHMARK if settings.is_telco else DEFAULT_BENCHMARK))
     if args.per_level:
         # balanced subset: the first N questions of each difficulty (cheaper runs on rate-limited keys)
         seen: dict[str, int] = {}
@@ -127,7 +166,11 @@ def cmd_eval(args) -> int:
         "schema_top_k": settings.schema_top_k,
         "embedder": settings.embedder,
     }
+    if settings.is_telco:
+        report["config"]["privacy_mode"] = settings.privacy_mode
     name = f"agent_{'retrieval' if settings.schema_retrieval else 'fullschema'}"
+    if settings.is_telco:
+        name = f"telco_{name}_privacy_{'on' if settings.privacy_mode else 'off'}"
     path = write_report(report, args.out, name)
     print(json.dumps({k: v for k, v in report.items() if k != "records"}, indent=2))
     print(f"report: {path}")
@@ -139,7 +182,8 @@ def cmd_eval(args) -> int:
         [
             f"### Agent execution accuracy: {report['execution_accuracy']:.1%}",
             "",
-            f"model `{settings.llm_model}`, schema retrieval {'on' if settings.schema_retrieval else 'off'}",
+            f"model `{settings.llm_model}`, schema retrieval {'on' if settings.schema_retrieval else 'off'}"
+            + (f", privacy mode {'on' if settings.privacy_mode else 'off'}" if settings.is_telco else ""),
             "",
             "| difficulty | n | accuracy |",
             "|---|---|---|",
@@ -167,6 +211,54 @@ def cmd_eval(args) -> int:
     return 0
 
 
+def _telco_eval(args, settings) -> int:
+    from datetime import date
+
+    from .evals import write_report
+    from .telco.evals import eval_identity, eval_latency
+    from .telco.generator import generate
+    from .telco.hub import make_hub_engine
+
+    if not settings.is_telco:
+        print("identity and latency evals need QUERYMIND_DOMAIN=telco", file=sys.stderr)
+        return 2
+    engine = make_hub_engine(settings.database_url)
+    if args.kind == "identity":
+        report = eval_identity(engine, generate(scale=args.scale, seed=args.seed))
+        links, dupes = report["links"], report["duplicates"]
+        print(json.dumps(report, indent=2))
+        lines = [
+            "### Identity matching",
+            "",
+            "| metric | precision | recall |",
+            "|---|---|---|",
+            f"| identifier links | {links['precision']:.2%} | {links['recall']:.2%} |",
+            f"| duplicate CRM records | {dupes['precision']:.2%} | {dupes['recall']:.2%} |",
+        ]
+        score = min(links["precision"], links["recall"])
+    else:
+        report = eval_latency(engine, date.fromisoformat(settings.reference_date), n=args.n)
+        print(json.dumps(report, indent=2))
+        lines = [
+            "### Lookup latency",
+            "",
+            f"{report['lookups']} lookups: p50 {report['p50_ms']} ms, p95 {report['p95_ms']} ms, max {report['max_ms']} ms",
+        ]
+        score = (
+            1.0
+            if report["status"].get("found", 0) + report["status"].get("ambiguous", 0) == report["lookups"]
+            else 0.0
+        )
+    path = write_report(report, args.out, f"telco_{args.kind}")
+    print(f"report: {path}")
+    _step_summary(lines)
+    engine.dispose()
+    if args.min_score is not None and score < args.min_score:
+        print(f"FAILED: {score} < {args.min_score}")
+        return 1
+    return 0
+
+
 def _step_summary(lines: list[str]) -> None:
     """Append markdown lines to the GitHub Actions job summary when running in CI."""
     target = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -189,6 +281,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--reader-role", default="querymind_reader", help="Postgres role to grant SELECT to")
     s.set_defaults(func=cmd_seed)
 
+    t = sub.add_parser("telco", help="telco demo: build the databases, list the planted stories")
+    tsub = t.add_subparsers(dest="telco_command", required=True)
+    ts = tsub.add_parser("seed", help="drop and rebuild the four source databases, the hub and the audit db")
+    ts.add_argument("--admin-url", help="superuser URL of the Postgres server (or QUERYMIND_ADMIN_URL)")
+    ts.add_argument("--sqlite", metavar="DIR", help="build SQLite files in DIR instead (tests, no Docker)")
+    ts.add_argument(
+        "--fdw-host", help="address the hub uses to reach the sources (default: the server's own)"
+    )
+    ts.add_argument("--scale", type=float, default=1.0)
+    ts.add_argument("--seed", type=int, default=7)
+    ts.set_defaults(func=cmd_telco_seed)
+    tst = tsub.add_parser("stories", help="print the identifiers of the planted demo stories")
+    tst.add_argument("--scale", type=float, default=1.0)
+    tst.add_argument("--seed", type=int, default=7)
+    tst.add_argument("--limit", type=int, default=3)
+    tst.set_defaults(func=cmd_telco_stories)
+
     a = sub.add_parser("ask", help="ask a question from the terminal")
     a.add_argument("question")
     a.add_argument("--json", action="store_true")
@@ -201,8 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     v.set_defaults(func=cmd_serve)
 
     e = sub.add_parser("eval", help="run benchmark evaluations")
-    e.add_argument("kind", choices=["gold", "retrieval", "agent"])
-    e.add_argument("--benchmark", type=Path, default=DEFAULT_BENCHMARK)
+    e.add_argument("kind", choices=["gold", "retrieval", "agent", "identity", "latency"])
+    e.add_argument("--benchmark", type=Path, help="benchmark file (default: the domain's benchmark)")
     e.add_argument("--limit", type=int)
     e.add_argument("--per-level", type=int, help="first N questions of each difficulty (easy/medium/hard)")
     e.add_argument("--k", type=int, help="tables to retrieve (retrieval eval)")
@@ -210,6 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--min-score", type=float, help="exit non-zero below this score (CI regression gate)")
     e.add_argument("--sleep", type=float, default=0.0, help="seconds between questions (rate limits)")
     e.add_argument("--out", type=Path, default=Path("reports"))
+    e.add_argument("--privacy", choices=["on", "off"], help="telco: privacy mode for the agent eval")
+    e.add_argument(
+        "--scale", type=float, default=1.0, help="telco identity eval: generator scale used to seed"
+    )
+    e.add_argument("--seed", type=int, default=7, help="telco identity eval: generator seed used to seed")
+    e.add_argument("--n", type=int, default=200, help="telco latency eval: number of lookups")
     e.set_defaults(func=cmd_eval)
 
     args = p.parse_args(argv)

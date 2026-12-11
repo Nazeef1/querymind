@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -25,6 +26,8 @@ class AskRequest(BaseModel):
 
 
 def create_app(services: Services | None = None) -> FastAPI:
+    settings = services.settings if services else get_settings()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.services = services or build_services(get_settings())
@@ -44,6 +47,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         s = svc(request)
         return {
             "status": "ok",
+            "domain": s.settings.domain,
             "version": __version__,
             "tables": len(s.catalog.tables),
             "llm": "ready" if s.agent else f"disabled: {s.agent_error}",
@@ -67,16 +71,29 @@ def create_app(services: Services | None = None) -> FastAPI:
             ]
         }
 
-    @app.post("/api/ask", response_model=AskResponse)
-    async def ask(body: AskRequest, request: Request):
-        s = svc(request)
-        if s.agent is None:
-            raise HTTPException(status_code=503, detail=s.agent_error or "LLM is not configured")
-        return await run_in_threadpool(s.agent.ask, body.question.strip())
+    if settings.is_telco:
+        # lookup, ask (with ticket and audit), intake, reveal, audit and systems endpoints, and the telco UI
+        from .telco.api import telco_router
+
+        app.include_router(telco_router())
+        app.mount(
+            "/static", StaticFiles(directory=str(resources.files("querymind").joinpath("static"))), "static"
+        )
+        index_page = "static/telco/index.html"
+    else:
+
+        @app.post("/api/ask", response_model=AskResponse)
+        async def ask(body: AskRequest, request: Request):
+            s = svc(request)
+            if s.agent is None:
+                raise HTTPException(status_code=503, detail=s.agent_error or "LLM is not configured")
+            return await run_in_threadpool(s.agent.ask, body.question.strip())
+
+        index_page = "static/index.html"
 
     @app.get("/", response_class=HTMLResponse)
     def index():
-        return resources.files("querymind").joinpath("static/index.html").read_text(encoding="utf-8")
+        return resources.files("querymind").joinpath(index_page).read_text(encoding="utf-8")
 
     return app
 

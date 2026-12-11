@@ -64,6 +64,9 @@ FORBIDDEN_FUNCTIONS = {
     "dblink",
     "dblink_exec",
     "dblink_connect",
+    "postgres_fdw_disconnect",
+    "postgres_fdw_disconnect_all",
+    "postgres_fdw_get_connections",
     "query_to_xml",
     "load_extension",
     "readfile",
@@ -71,7 +74,9 @@ FORBIDDEN_FUNCTIONS = {
     "randomblob",
 }
 
-FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "sqlite_master", "sqlite_schema", "pg_toast"}
+FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "sqlite_master", "sqlite_schema", "pg_toast", "temp"}
+# Names of the default schema: ``public.orders`` and ``orders`` are the same table.
+DEFAULT_SCHEMAS = {"public", "main"}
 
 _ROOT_TYPES: tuple[type[exp.Expression], ...] = tuple(
     t
@@ -122,6 +127,7 @@ def check_sql(sql: str, dialect: str = "postgres", allowed_tables: set[str] | No
                 raise GuardrailError(f"Function {fname}() is not allowed.")
 
     cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+    known_schemas = {t.split(".", 1)[0] for t in allowed_tables or () if "." in t}
     tables: set[str] = set()
     for table in tree.find_all(exp.Table):
         name = table.name.lower()
@@ -130,19 +136,40 @@ def check_sql(sql: str, dialect: str = "postgres", allowed_tables: set[str] | No
             raise GuardrailError(
                 f"Access to system catalog '{schema + '.' if schema else ''}{name}' is not allowed."
             )
-        if not name or name in cte_names:
+        if not name or (not schema and name in cte_names):
             continue
-        if allowed_tables is not None and name not in allowed_tables:
-            raise GuardrailError(
-                f"Unknown table '{name}'. Use search_schema or describe_tables to find the right table name."
-            )
-        tables.add(name)
+        if table.catalog:
+            raise GuardrailError(f"Cross-database reference '{table.sql()}' is not allowed.")
+        qualified = f"{schema}.{name}" if schema else name
+        if allowed_tables is not None and qualified not in allowed_tables:
+            if schema in DEFAULT_SCHEMAS and name in allowed_tables:
+                qualified = name
+            elif schema and schema not in known_schemas:
+                hint = f" Available schemas: {', '.join(sorted(known_schemas))}." if known_schemas else ""
+                raise GuardrailError(f"Unknown schema '{schema}'.{hint}")
+            elif not schema and known_schemas:
+                raise GuardrailError(
+                    f"Unknown table '{name}'. Write tables as schema.table "
+                    f"(schemas: {', '.join(sorted(known_schemas))})."
+                )
+            else:
+                raise GuardrailError(
+                    f"Unknown table '{qualified}'. Use search_schema or describe_tables to find the right table name."
+                )
+        tables.add(qualified)
 
     return GuardrailResult(sql=cleaned, tables=tables)
 
 
 def tables_in_query(sql: str, dialect: str = "postgres") -> set[str]:
-    """Base tables referenced by a query (CTE names excluded). Used by the retrieval eval."""
+    """Base tables referenced by a query, schema-qualified when written so (CTE names excluded).
+    Used by the retrieval eval."""
     tree = sqlglot.parse_one(sql, read=dialect)
     ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-    return {t.name.lower() for t in tree.find_all(exp.Table) if t.name and t.name.lower() not in ctes}
+    out = set()
+    for t in tree.find_all(exp.Table):
+        name, schema = t.name.lower(), (t.db or "").lower()
+        if not name or (not schema and name in ctes):
+            continue
+        out.add(f"{schema}.{name}" if schema and schema not in DEFAULT_SCHEMAS else name)
+    return out

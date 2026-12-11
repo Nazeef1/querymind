@@ -52,6 +52,45 @@ jobs:
       - name: Schema retrieval recall
         run: querymind eval retrieval --k 5 --min-score 0.9
 
+  telco-postgres:
+    # Builds the telco demo on a real PostgreSQL: four source databases, the postgres_fdw hub with its
+    # identity index, and the audit database. Then checks gold queries, identity matching against the
+    # generator's ground truth, schema retrieval and lookup latency. None of these call an LLM.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: querymind
+          POSTGRES_PASSWORD: querymind
+          POSTGRES_DB: querymind
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U querymind" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      QUERYMIND_DOMAIN: telco
+      QUERYMIND_DATABASE_URL: postgresql+psycopg://hub_reader:hub_reader@localhost:5432/hub_db
+      QUERYMIND_AUDIT_WRITE_URL: postgresql+psycopg://audit_writer:audit_writer@localhost:5432/app_db
+      QUERYMIND_AUDIT_READ_URL: postgresql+psycopg://audit_reader:audit_reader@localhost:5432/app_db
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[embeddings]"
+      - name: Build telco databases
+        run: querymind telco seed --admin-url postgresql+psycopg://querymind:querymind@localhost:5432/querymind
+      - name: Gold queries execute
+        run: querymind eval gold
+      - name: Identity matching
+        run: querymind eval identity --min-score 0.99
+      - name: Schema retrieval recall
+        run: querymind eval retrieval --k 5 --min-score 0.9
+      - name: Lookup latency
+        run: querymind eval latency --n 100 --min-score 1
+
   docker:
     runs-on: ubuntu-latest
     steps:

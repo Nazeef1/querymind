@@ -53,3 +53,13 @@ class FakeLLM:
         message = SimpleNamespace(content=turn.get("content"), tool_calls=calls or None)
         usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
         return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+
+
+@pytest.fixture(scope="session")
+def telco_dir(tmp_path_factory):
+    """The telco hub as SQLite files (500 people): the same schemas and identity view as Postgres."""
+    from querymind.telco.hub import seed_sqlite
+
+    folder = tmp_path_factory.mktemp("telco")
+    data = seed_sqlite(folder, scale=0.1)
+    return SimpleNamespace(path=folder, data=data)
