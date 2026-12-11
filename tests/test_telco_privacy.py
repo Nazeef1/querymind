@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import FakeLLM
 
 from querymind.config import Settings
 from querymind.guardrail import GuardrailError, check_sql
@@ -8,7 +9,6 @@ from querymind.service import build_services
 from querymind.telco.hub import sqlite_urls
 from querymind.telco.identifiers import msisdn_crm, msisdn_network, msisdn_porting, norm_ic, norm_msisdn
 from querymind.telco.privacy import HIDDEN, Vault
-from tests.conftest import FakeLLM
 
 
 def telco_settings(telco_dir, **kw) -> Settings:

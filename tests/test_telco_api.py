@@ -1,13 +1,13 @@
 import pytest
+from conftest import FakeLLM
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
+from test_telco_privacy import telco_settings
 
 from querymind.api import create_app
 from querymind.service import build_services
 from querymind.telco.identifiers import norm_ic, norm_msisdn
 from querymind.telco.intake import rule_extract
-from tests.conftest import FakeLLM
-from tests.test_telco_privacy import telco_settings
 
 OP = "aisyah.rahman"
 
