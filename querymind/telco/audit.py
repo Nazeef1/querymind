@@ -6,7 +6,13 @@ trigger rejects UPDATE, DELETE and TRUNCATE even for the table owner.
 
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Float, Integer, MetaData, String, Table, Text
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import Column, DateTime, Engine, Float, Integer, MetaData, String, Table, Text, func, select
+
+from ..db import to_jsonable
 
 audit_metadata = MetaData()
 
@@ -52,3 +58,67 @@ def install_append_only_guard(conn) -> None:
     else:
         for stmt in _SQLITE_GUARD:
             conn.exec_driver_sql(stmt)
+
+
+# ------------------------------------------------------------------------------ log
+
+# No real authentication in the demo: the UI picks one of these operators from a dropdown.
+OPERATORS = ["aisyah.rahman", "kumar.suresh", "lim.weihan", "farid.zainal", "grace.ong"]
+
+
+class AuditLog:
+    """Writes through an INSERT-only engine and reads through a SELECT-only engine."""
+
+    def __init__(self, write_engine: Engine, read_engine: Engine):
+        self.write_engine = write_engine
+        self.read_engine = read_engine
+
+    def record(
+        self,
+        *,
+        operator: str,
+        lane: str,
+        action: str,
+        ticket_ref: str | None = None,
+        identifiers: str | None = None,
+        sql_text: str | None = None,
+        row_count: int | None = None,
+        duration_ms: float | None = None,
+        reason: str | None = None,
+        detail: str | None = None,
+    ) -> str:
+        event_id = str(uuid.uuid4())
+        row = {
+            "event_id": event_id,
+            "occurred_at": datetime.now(UTC),
+            "operator": operator,
+            "ticket_ref": ticket_ref,
+            "lane": lane,
+            "action": action,
+            "identifiers": identifiers,
+            "sql_text": sql_text,
+            "row_count": row_count,
+            "duration_ms": duration_ms,
+            "reason": reason,
+            "detail": detail,
+        }
+        with self.write_engine.begin() as conn:
+            conn.execute(audit_events.insert(), [row])  # executemany form: no RETURNING, no SELECT needed
+        return event_id
+
+    def search(
+        self,
+        ticket_ref: str | None = None,
+        operator: str | None = None,
+        lane: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        q = select(audit_events).order_by(audit_events.c.occurred_at.desc()).limit(limit)
+        if ticket_ref:
+            q = q.where(func.upper(audit_events.c.ticket_ref) == ticket_ref.upper())
+        if operator:
+            q = q.where(audit_events.c.operator == operator)
+        if lane:
+            q = q.where(audit_events.c.lane == lane)
+        with self.read_engine.connect() as conn:
+            return [{k: to_jsonable(v) for k, v in r._mapping.items()} for r in conn.execute(q)]

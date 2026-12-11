@@ -62,14 +62,17 @@ class Settings(BaseSettings):
     audit_write_url: str | None = None  # role with INSERT only on app_db.audit_events
     audit_read_url: str | None = None  # role with SELECT only
     intake_reasoning_effort: str = "low"
+    # "today" for the telco domain (the synthetic data ends here). Separate from reference_date so a
+    # .env written for the e-commerce data does not shift it.
+    telco_reference_date: str = "2026-11-30"
 
     @model_validator(mode="after")
     def _domain_defaults(self) -> Settings:
         if self.descriptions_path is None:
             name = "telco_descriptions.yaml" if self.domain == "telco" else "schema_descriptions.yaml"
             self.descriptions_path = PROJECT_ROOT / "data" / name
-        if self.domain == "telco" and self.reference_date is None:
-            self.reference_date = "2026-11-30"  # the synthetic telco data ends here
+        if self.domain == "telco":
+            self.reference_date = self.telco_reference_date
         return self
 
     @property

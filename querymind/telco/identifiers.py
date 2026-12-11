@@ -240,3 +240,26 @@ def classify(raw: str) -> list[Identifier]:
     if compact.isdigit() and 5 <= len(compact) <= 7 and not out:
         out.append(Identifier("crm_customer_id", str(int(compact)), s))
     return out
+
+
+PERSONAL_ID_TYPES = ("ic", "msisdn", "iccid", "imsi", "imei", "legacy_id", "email")
+
+
+def mask_text(text: str | None) -> str | None:
+    """Mask every personal identifier found in free text (answers, SQL, notes)."""
+    if not text:
+        return text
+    out = text
+    for ident in sorted(find_identifiers(text), key=lambda i: i.start, reverse=True):
+        if ident.type not in PERSONAL_ID_TYPES:
+            continue
+        if ident.type == "ic":
+            masked = mask_ic(ident.value)
+        elif ident.type == "msisdn":
+            masked = mask_msisdn(ident.value)
+        elif ident.type == "email":
+            masked = mask_email(ident.value)
+        else:
+            masked = mask_generic(ident.value)
+        out = out[: ident.start] + masked + out[ident.end :]
+    return out

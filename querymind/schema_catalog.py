@@ -213,6 +213,25 @@ class SchemaCatalog:
         scored.sort(key=lambda r: r.score, reverse=True)
         return scored[:k]
 
+    def search_columns(self, query: str, k: int = 8) -> list[dict]:
+        """Best-matching columns for a description ("where is the SIM serial stored?")."""
+        if self._embedder is None or self._column_matrix is None:
+            raise RuntimeError("call build_index() before search_columns()")
+        q = self._embedder.embed_query(query)
+        sims = self._column_matrix @ q
+        pairs = [(t, c) for t in self.tables for c in self.tables[t].columns]
+        order = np.argsort(-sims)[:k]
+        return [
+            {
+                "table": pairs[i][0],
+                "column": pairs[i][1].name,
+                "description": pairs[i][1].description,
+                "pii": pairs[i][1].pii,
+                "score": round(float(sims[i]), 3),
+            }
+            for i in order
+        ]
+
     def related_tables(self, names: list[str]) -> list[str]:
         """Tables directly linked by a foreign key to any of ``names`` (in either direction)."""
         wanted = set(names)
