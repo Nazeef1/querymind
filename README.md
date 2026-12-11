@@ -59,6 +59,31 @@ Averages per question: 2.4 LLM calls, 5.6K prompt tokens, 37 s. The latency is m
 
 The subset is small because a full 64-question run needs about 420K tokens and the free tier allows 200K tokens a day. With a paid key, run `querymind eval agent` for the whole benchmark, and `querymind eval agent --no-retrieval` for the full-schema baseline. Questions that fail because of provider errors (rate limits, outages) are reported as skipped, not scored as wrong.
 
+## Telco request-handling demo
+
+`QUERYMIND_DOMAIN=telco` turns QueryMind into a tool for a data team that answers customer-data requests
+from a mobile operator whose data sits in four separate PostgreSQL databases (CRM, billing, network,
+porting), each storing identifiers in its own format. Details, results and a demo script are in
+[docs/telco-demo.md](docs/telco-demo.md).
+
+- **Federated hub**: one Postgres server, `postgres_fdw` into each source through read-only roles, and an
+  identity index that links every identifier of a customer across systems (precision 100%, recall 99.95%
+  against the generator's ground truth; exact-text joins without normalization link 0-4%).
+- **Lookup lane, no LLM**: an IC, a mobile number in any format, an account, ICCID, IMEI or port ref goes
+  in, and a profile from all four systems comes out, with fraud and arrears flags (p50 28 ms, p95 41 ms).
+- **Privacy mode for the agent**: identifiers become tokens before the LLM, real values go back into the
+  SQL by editing the syntax tree after the guardrail, and PII columns come back to the model as `<hidden>`.
+  A leak test checks that no identifier or name reaches the model.
+- **Ticket intake**: a pasted request is filed by one LLM call and routed to the lookup lane or the agent.
+- **Audit**: every access needs a ticket reference and goes to an append-only log; personal data stays
+  masked until revealed with a logged reason.
+
+```bash
+docker compose --profile telco up --build     # http://localhost:8010
+```
+
+![Telco demo: a pasted ticket answered by the agent in privacy mode](docs/img/telco-agent.png)
+
 ## Quick start (Docker)
 
 ```bash
@@ -104,6 +129,9 @@ Reports are written to `reports/*.json` with per-question SQL, correctness, late
 | `GET` | `/health` | status, table count, LLM readiness |
 | `GET` | `/` | web UI |
 
+The telco domain replaces `/api/ask` with a version that needs a ticket reference and an operator, and adds
+`/api/lookup`, `/api/intake`, `/api/reveal`, `/api/audit` and `/api/systems` (see [docs/telco-demo.md](docs/telco-demo.md)).
+
 ## Configuration
 
 All settings are environment variables (see `querymind/config.py` and `.env.example`):
@@ -121,6 +149,9 @@ All settings are environment variables (see `querymind/config.py` and `.env.exam
 | `QUERYMIND_MAX_ROWS` | `500` | row cap per query |
 | `QUERYMIND_STATEMENT_TIMEOUT_MS` | `10000` | per-query timeout |
 | `QUERYMIND_REFERENCE_DATE` | | fixed "today" for relative dates on static data |
+| `QUERYMIND_DOMAIN` | `ecommerce` | `telco` for the telco demo |
+| `QUERYMIND_PRIVACY_MODE` | `true` | telco: tokenize identifiers and hide PII from the LLM |
+| `QUERYMIND_AUDIT_WRITE_URL` / `QUERYMIND_AUDIT_READ_URL` | | telco: INSERT-only and SELECT-only roles on the audit db |
 
 To point QueryMind at your own database, set `QUERYMIND_DATABASE_URL`, write a descriptions file in the format of `data/schema_descriptions.yaml`, and set `QUERYMIND_DESCRIPTIONS_PATH` to it.
 
@@ -142,8 +173,11 @@ querymind/
   api.py, cli.py     FastAPI app and command line
   prompts/system.md  system prompt (changes trigger the regression eval)
   sample_db.py       synthetic dataset generator
-data/schema_descriptions.yaml
-evals/benchmark.yaml, evals/thresholds.json
+  telco/             telco demo: generator, hub (postgres_fdw + identity index), lookup lane,
+                     privacy mode, intake, audit log, API routes, identity and latency evals
+  static/telco/      telco UI (plain HTML, CSS, JS)
+data/schema_descriptions.yaml, data/telco_descriptions.yaml
+evals/benchmark.yaml, evals/telco_benchmark.yaml, evals/thresholds.json
 ```
 
 ## License
