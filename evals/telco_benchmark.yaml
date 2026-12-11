@@ -135,7 +135,8 @@ questions:
     tags: [lookup]
     question: Which number does legacy subscriber id SUB589168739 belong to, and to which operator was it ported?
     sql: >-
-      SELECT msisdn, recipient_operator FROM porting.port_requests WHERE legacy_subscriber_id = 'SUB589168739'
+      SELECT p.msisdn, o.operator_name FROM porting.port_requests p
+      JOIN porting.operators o ON o.operator_code = p.recipient_operator WHERE p.legacy_subscriber_id = 'SUB589168739'
   - id: tm11
     difficulty: medium
     tags: [lookup]

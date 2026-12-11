@@ -177,17 +177,23 @@ databases through `postgres_fdw` on a laptop (Docker Desktop): p50 27.5 ms, p95 
 with k=5 (`identity.customer_identity` is always included as the join hub). The one miss (`th05`) leaves out
 `porting.port_requests`; the model can still fetch it with `search_schema`.
 
-**Agent execution accuracy**, `openai/gpt-oss-120b` on Groq's free tier, a balanced subset of 2 easy,
-2 medium and 2 hard questions (`querymind eval agent --per-level 2 --privacy on|off`):
+**Agent execution accuracy** on the full 38-question benchmark, `gpt-6-luna` on OpenAI with reasoning off
+(`querymind eval agent --privacy on|off`). OpenAI does not accept function tools together with reasoning on
+this model through Chat Completions, so these figures are for its non-reasoning mode:
 
-| privacy mode | correct | avg LLM calls | avg prompt tokens |
-|---|---|---|---|
-| on | 6 / 6 | 3.2 | 12.7K |
-| off | 5 / 5 (1 skipped: provider rate limit) | 3.0 | 10.2K |
+| privacy mode | correct | easy | medium | hard | avg LLM calls | avg prompt tokens | avg latency | cost |
+|---|---|---|---|---|---|---|---|---|
+| on | 37 / 38 (97.4%) | 12 / 12 | 15 / 16 | 10 / 10 | 2.1 | 7.7K | 3.8 s | $0.03 |
+| off | 37 / 38 (97.4%) | 12 / 12 | 15 / 16 | 10 / 10 | 2.1 | 7.1K | 4.0 s | $0.03 |
 
-On this subset privacy mode cost no accuracy. Its prompts are longer (extra rules for tokens and `<hidden>`),
-but the two token averages are not directly comparable because the off run lacks the skipped question. The subset is small because of the free tier's daily token limit; with a paid key, run
-the full benchmark in both modes.
+Privacy mode costs no accuracy here and about 8% more prompt tokens. Both modes miss the same question
+(`tm08`): the model joins `crm.customers` on the identity index's internal person id instead of the CRM
+id values, so it lists only one of the two CRM records. One gold query (`tm10`) returned the operator code
+where the question asks for the operator; it now returns the name, and the model's saved SQL was rescored
+against it without new LLM calls.
+
+`openai/gpt-oss-120b` on Groq's free tier, a 6-question subset (2 per level), before the daily token limit:
+6 / 6 with privacy on, 5 / 5 with privacy off (one more question skipped on a rate-limit error).
 
 **PII leak test** (`tests/test_telco_privacy.py`): a recording fake LLM drives the agent through queries
 that try to pull personal data in different shapes (`SELECT *`, aliases, CTEs, concatenation, scalar
