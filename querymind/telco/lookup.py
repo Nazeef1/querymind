@@ -288,7 +288,9 @@ class LookupService:
             if dup:
                 out["duplicate_crm"] = dup[0]["id_value"]
             port = self._rows(
-                conn, "SELECT msisdn FROM porting.port_requests WHERE status = 'completed' ORDER BY port_ref", {}
+                conn,
+                "SELECT msisdn FROM porting.port_requests WHERE status = 'completed' ORDER BY port_ref",
+                {},
             )
             if port:
                 out["porting_format"] = port[0]["msisdn"]

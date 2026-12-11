@@ -89,7 +89,8 @@ class QueryMindAgent:
     def retrieve_tables(self, question: str) -> list[str]:
         if not self.settings.schema_retrieval:
             return list(self.catalog.tables)
-        return [h.name for h in self.catalog.search(question, k=self.settings.schema_top_k)]
+        hits = [h.name for h in self.catalog.search(question, k=self.settings.schema_top_k)]
+        return hits + [t for t in self.catalog.pinned if t not in hits]
 
     def system_prompt(self, tables: list[str]) -> str:
         dialect = DIALECT_LABELS.get(self.executor.dialect, self.executor.dialect)

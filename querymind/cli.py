@@ -100,6 +100,10 @@ def cmd_eval(args) -> int:
     settings = get_settings()
     if args.no_retrieval:
         settings = settings.model_copy(update={"schema_retrieval": False})
+    if args.privacy:
+        settings = settings.model_copy(update={"privacy_mode": args.privacy == "on"})
+    if args.kind in ("identity", "latency"):
+        return _telco_eval(args, settings)
     items = load_benchmark(args.benchmark or (TELCO_BENCHMARK if settings.is_telco else DEFAULT_BENCHMARK))
     if args.per_level:
         # balanced subset: the first N questions of each difficulty (cheaper runs on rate-limited keys)
@@ -162,7 +166,11 @@ def cmd_eval(args) -> int:
         "schema_top_k": settings.schema_top_k,
         "embedder": settings.embedder,
     }
+    if settings.is_telco:
+        report["config"]["privacy_mode"] = settings.privacy_mode
     name = f"agent_{'retrieval' if settings.schema_retrieval else 'fullschema'}"
+    if settings.is_telco:
+        name = f"telco_{name}_privacy_{'on' if settings.privacy_mode else 'off'}"
     path = write_report(report, args.out, name)
     print(json.dumps({k: v for k, v in report.items() if k != "records"}, indent=2))
     print(f"report: {path}")
@@ -174,7 +182,8 @@ def cmd_eval(args) -> int:
         [
             f"### Agent execution accuracy: {report['execution_accuracy']:.1%}",
             "",
-            f"model `{settings.llm_model}`, schema retrieval {'on' if settings.schema_retrieval else 'off'}",
+            f"model `{settings.llm_model}`, schema retrieval {'on' if settings.schema_retrieval else 'off'}"
+            + (f", privacy mode {'on' if settings.privacy_mode else 'off'}" if settings.is_telco else ""),
             "",
             "| difficulty | n | accuracy |",
             "|---|---|---|",
@@ -198,6 +207,54 @@ def cmd_eval(args) -> int:
         return 0
     if args.min_score is not None and report["execution_accuracy"] < args.min_score:
         print(f"FAILED: execution accuracy {report['execution_accuracy']} < {args.min_score}")
+        return 1
+    return 0
+
+
+def _telco_eval(args, settings) -> int:
+    from datetime import date
+
+    from .evals import write_report
+    from .telco.evals import eval_identity, eval_latency
+    from .telco.generator import generate
+    from .telco.hub import make_hub_engine
+
+    if not settings.is_telco:
+        print("identity and latency evals need QUERYMIND_DOMAIN=telco", file=sys.stderr)
+        return 2
+    engine = make_hub_engine(settings.database_url)
+    if args.kind == "identity":
+        report = eval_identity(engine, generate(scale=args.scale, seed=args.seed))
+        links, dupes = report["links"], report["duplicates"]
+        print(json.dumps(report, indent=2))
+        lines = [
+            "### Identity matching",
+            "",
+            "| metric | precision | recall |",
+            "|---|---|---|",
+            f"| identifier links | {links['precision']:.2%} | {links['recall']:.2%} |",
+            f"| duplicate CRM records | {dupes['precision']:.2%} | {dupes['recall']:.2%} |",
+        ]
+        score = min(links["precision"], links["recall"])
+    else:
+        report = eval_latency(engine, date.fromisoformat(settings.reference_date), n=args.n)
+        print(json.dumps(report, indent=2))
+        lines = [
+            "### Lookup latency",
+            "",
+            f"{report['lookups']} lookups: p50 {report['p50_ms']} ms, p95 {report['p95_ms']} ms, max {report['max_ms']} ms",
+        ]
+        score = (
+            1.0
+            if report["status"].get("found", 0) + report["status"].get("ambiguous", 0) == report["lookups"]
+            else 0.0
+        )
+    path = write_report(report, args.out, f"telco_{args.kind}")
+    print(f"report: {path}")
+    _step_summary(lines)
+    engine.dispose()
+    if args.min_score is not None and score < args.min_score:
+        print(f"FAILED: {score} < {args.min_score}")
         return 1
     return 0
 
@@ -253,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     v.set_defaults(func=cmd_serve)
 
     e = sub.add_parser("eval", help="run benchmark evaluations")
-    e.add_argument("kind", choices=["gold", "retrieval", "agent"])
+    e.add_argument("kind", choices=["gold", "retrieval", "agent", "identity", "latency"])
     e.add_argument("--benchmark", type=Path, help="benchmark file (default: the domain's benchmark)")
     e.add_argument("--limit", type=int)
     e.add_argument("--per-level", type=int, help="first N questions of each difficulty (easy/medium/hard)")
@@ -262,6 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--min-score", type=float, help="exit non-zero below this score (CI regression gate)")
     e.add_argument("--sleep", type=float, default=0.0, help="seconds between questions (rate limits)")
     e.add_argument("--out", type=Path, default=Path("reports"))
+    e.add_argument("--privacy", choices=["on", "off"], help="telco: privacy mode for the agent eval")
+    e.add_argument(
+        "--scale", type=float, default=1.0, help="telco identity eval: generator scale used to seed"
+    )
+    e.add_argument("--seed", type=int, default=7, help="telco identity eval: generator seed used to seed")
+    e.add_argument("--n", type=int, default=200, help="telco latency eval: number of lookups")
     e.set_defaults(func=cmd_eval)
 
     args = p.parse_args(argv)

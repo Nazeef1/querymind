@@ -7,6 +7,9 @@
 # joins: links between columns that have no foreign key (foreign tables never do, and links between
 #        systems never did). `via` names the function to apply to both sides.
 schemas: [identity, crm, billing, network, porting]
+# always_include: tables put in every prompt on top of the retrieved ones. The identity index is the
+#                 join hub of every cross-system question.
+always_include: [identity.customer_identity]
 
 tables:
   identity.customer_identity:

@@ -1134,6 +1134,10 @@ def generate(scale: float = 1.0, seed: int = 7) -> TelcoDataset:
         truth[("crm_customer_id", str(cid))] = pid
     for p in people:
         truth[("ic", norm_ic(p.ic))] = p.pid
+    for c in cust_rows:  # includes the IC as typed on a duplicate record, typo or not
+        truth.setdefault(("ic", norm_ic(c["ic_number"])), crm_person[c["customer_id"]])
+    for row in acct_rows:  # and as typed in billing
+        truth.setdefault(("ic", row["id_no"]), acct_owner[row["account_no"]])
     for acc, pid in acct_owner.items():
         truth[("account", acc)] = pid
     msisdn_owner = {}

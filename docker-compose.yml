@@ -40,5 +40,34 @@ services:
       seed:
         condition: service_completed_successfully
 
+  # Telco demo (docker compose --profile telco up): builds crm_db, billing_db, network_db,
+  # porting_db, the postgres_fdw hub and the audit db on the same server, then serves on :8010.
+  telco-seed:
+    build: .
+    profiles: ["telco"]
+    command: ["querymind", "telco", "seed", "--admin-url", "postgresql+psycopg://querymind:querymind@db:5432/querymind"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  telco-api:
+    build: .
+    profiles: ["telco"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      QUERYMIND_DOMAIN: telco
+      # read-only hub role; the audit log uses an INSERT-only and a SELECT-only role
+      QUERYMIND_DATABASE_URL: postgresql+psycopg://hub_reader:hub_reader@db:5432/hub_db
+      QUERYMIND_AUDIT_WRITE_URL: postgresql+psycopg://audit_writer:audit_writer@db:5432/app_db
+      QUERYMIND_AUDIT_READ_URL: postgresql+psycopg://audit_reader:audit_reader@db:5432/app_db
+    ports:
+      - "8010:8000"
+    depends_on:
+      telco-seed:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:

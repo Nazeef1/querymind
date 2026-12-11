@@ -85,6 +85,7 @@ class RetrievedTable:
 @dataclass
 class SchemaCatalog:
     tables: dict[str, TableInfo]
+    pinned: list[str] = field(default_factory=list)  # always in the prompt, whatever retrieval returns
     _embedder: Embedder | None = field(default=None, repr=False)
     _table_matrix: np.ndarray | None = field(default=None, repr=False)
     _column_matrix: np.ndarray | None = field(default=None, repr=False)
@@ -168,7 +169,8 @@ class SchemaCatalog:
                     columns=cols,
                     row_count=row_count,
                 )
-        return cls(tables=tables)
+        pinned = [t for t in raw.get("always_include") or [] if t in tables]
+        return cls(tables=tables, pinned=pinned)
 
     @property
     def schemas(self) -> set[str]:
