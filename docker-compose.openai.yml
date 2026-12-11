@@ -1,0 +1,11 @@
+# Optional: run the telco demo on OpenAI instead of Groq (e.g. when Groq's free daily limit is used up).
+#   docker compose -f docker-compose.yml -f docker-compose.openai.yml --profile telco up -d --build telco-api
+# Reads OPENAI_API_KEY from .env. gpt-6-luna does not accept tools together with reasoning on the
+# Chat Completions API, so reasoning is off.
+services:
+  telco-api:
+    environment:
+      QUERYMIND_LLM_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+      QUERYMIND_LLM_BASE_URL: https://api.openai.com/v1
+      QUERYMIND_LLM_MODEL: gpt-6-luna
+      QUERYMIND_LLM_REASONING_EFFORT: none

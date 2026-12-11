@@ -126,6 +126,8 @@ There is no real authentication in the demo: the operator is picked from a list,
 
 ```bash
 docker compose --profile telco up --build     # Postgres, telco seed, API on http://localhost:8010
+# on OpenAI instead of Groq (reads OPENAI_API_KEY from .env):
+docker compose -f docker-compose.yml -f docker-compose.openai.yml --profile telco up --build
 ```
 
 Or locally, with Postgres from `docker compose up -d db`:

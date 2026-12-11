@@ -130,7 +130,9 @@ class IntakeService:
             return rule_extract(tokenized), "rules", 0
         extra = (
             {"reasoning_effort": self.settings.intake_reasoning_effort}
-            if self.settings.llm_reasoning_effort
+            if self.settings.llm_reasoning_effort not in (None, "", "none")
+            else {"reasoning_effort": "none"}
+            if self.settings.llm_reasoning_effort == "none"
             else {}
         )
         try:
