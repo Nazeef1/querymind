@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import PROJECT_ROOT, get_settings
 
 DEFAULT_BENCHMARK = PROJECT_ROOT / "evals" / "benchmark.yaml"
+TELCO_BENCHMARK = PROJECT_ROOT / "evals" / "telco_benchmark.yaml"
 
 
 def cmd_seed(args) -> int:
@@ -99,7 +100,7 @@ def cmd_eval(args) -> int:
     settings = get_settings()
     if args.no_retrieval:
         settings = settings.model_copy(update={"schema_retrieval": False})
-    items = load_benchmark(args.benchmark)
+    items = load_benchmark(args.benchmark or (TELCO_BENCHMARK if settings.is_telco else DEFAULT_BENCHMARK))
     if args.per_level:
         # balanced subset: the first N questions of each difficulty (cheaper runs on rate-limited keys)
         seen: dict[str, int] = {}
@@ -253,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
 
     e = sub.add_parser("eval", help="run benchmark evaluations")
     e.add_argument("kind", choices=["gold", "retrieval", "agent"])
-    e.add_argument("--benchmark", type=Path, default=DEFAULT_BENCHMARK)
+    e.add_argument("--benchmark", type=Path, help="benchmark file (default: the domain's benchmark)")
     e.add_argument("--limit", type=int)
     e.add_argument("--per-level", type=int, help="first N questions of each difficulty (easy/medium/hard)")
     e.add_argument("--k", type=int, help="tables to retrieve (retrieval eval)")

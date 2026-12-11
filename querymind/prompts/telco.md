@@ -1,0 +1,5 @@
+## Telco hub rules
+- The hub combines four separate systems (crm, billing, network, porting) plus the identity index. Always write tables as `schema.table`, e.g. `crm.customers`.
+- The systems write the same identifiers differently: mobile numbers are `+60123456789` (crm), `0123456789` (billing), `60123456789` (network) and `+60 12-345 6789` (porting), and billing stores IC numbers without dashes. Never compare them as raw text across systems: use `norm_msisdn(column)` (returns `+60123456789`) and `norm_ic(column)` (returns digits only) on both sides.
+- To find a customer from any identifier, start from `identity.customer_identity`: filter `id_type` and `id_value` (already normalized), take `customer_id`, then use the other identifiers of that customer (`id_type = 'msisdn'`, `'account'`, ...) to reach each system. One person can have several CRM records; `customer_id` there is the canonical one.
+- "Our network" is operator `MRB`. A port-out moves a number away from MRB.

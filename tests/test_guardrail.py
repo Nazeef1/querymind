@@ -65,3 +65,46 @@ def test_tables_in_query():
 
 def test_sqlite_dialect():
     assert check_sql("SELECT strftime('%Y', order_date) FROM orders", dialect="sqlite", allowed_tables=TABLES)
+
+
+HUB_TABLES = {"crm.customers", "billing.accounts", "network.sims", "identity.customer_identity"}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM crm.customers",
+        "SELECT c.full_name FROM crm.customers c JOIN billing.accounts a ON norm_ic(a.id_no) = norm_ic(c.ic_number)",
+        "WITH x AS (SELECT msisdn FROM network.sims) SELECT * FROM x",
+        "SELECT * FROM CRM.Customers",
+    ],
+)
+def test_schema_qualified_tables(sql):
+    assert check_sql(sql, allowed_tables=HUB_TABLES).tables <= HUB_TABLES
+
+
+@pytest.mark.parametrize(
+    ("sql", "fragment"),
+    [
+        ("SELECT * FROM customers", "schema.table"),
+        ("SELECT * FROM hr.salaries", "Unknown schema 'hr'"),
+        ("SELECT * FROM crm.salaries", "Unknown table 'crm.salaries'"),
+        ("SELECT * FROM public.customers", "Unknown schema 'public'"),
+        ("SELECT * FROM crm_db.public.customers", "Cross-database"),
+        ("SELECT * FROM postgres_fdw_get_connections()", "postgres_fdw_get_connections"),
+        ("SELECT * FROM temp.scratch", "system catalog"),
+    ],
+)
+def test_rejects_unknown_schemas_and_tables(sql, fragment):
+    with pytest.raises(GuardrailError) as exc:
+        check_sql(sql, allowed_tables=HUB_TABLES)
+    assert fragment in str(exc.value)
+
+
+def test_default_schema_prefix_is_accepted():
+    assert check_sql("SELECT * FROM public.orders", allowed_tables=TABLES).tables == {"orders"}
+
+
+def test_tables_in_query_keeps_schemas():
+    sql = "SELECT * FROM crm.customers c JOIN billing.accounts a ON true JOIN public.orders o ON true"
+    assert tables_in_query(sql) == {"crm.customers", "billing.accounts", "orders"}

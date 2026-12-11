@@ -27,7 +27,12 @@ class Services:
 
 
 def build_services(settings: Settings, client=None) -> Services:
-    engine = make_engine(settings.database_url)
+    if settings.is_telco:
+        from .telco.hub import make_hub_engine
+
+        engine = make_hub_engine(settings.database_url)
+    else:
+        engine = make_engine(settings.database_url)
     catalog = SchemaCatalog.from_engine(engine, settings.descriptions_path)
     catalog.build_index(get_embedder(settings.embedder, settings.embedding_model))
     executor = SQLExecutor(

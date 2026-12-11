@@ -52,8 +52,12 @@ class AskResponse(BaseModel):
     error: str | None = None
 
 
+def load_prompt(name: str) -> str:
+    return resources.files("querymind").joinpath(f"prompts/{name}").read_text(encoding="utf-8").strip()
+
+
 def load_system_template() -> str:
-    return resources.files("querymind").joinpath("prompts/system.md").read_text(encoding="utf-8")
+    return load_prompt("system.md") + "\n"
 
 
 class QueryMindAgent:
@@ -93,7 +97,13 @@ class QueryMindAgent:
             table_list=self.catalog.table_list(),
             schema=self.catalog.render(tables),
             date_rule=date_rule,
+            domain_rules=self.domain_rules(),
         )
+
+    def domain_rules(self) -> str:
+        if not self.settings.is_telco:
+            return ""
+        return "\n\n" + load_prompt("telco.md")
 
     # ------------------------------------------------------------------ loop
     def ask(self, question: str) -> AskResponse:

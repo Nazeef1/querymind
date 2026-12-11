@@ -19,7 +19,7 @@ Full definitions of the tables most relevant to this question:
 - Return exactly the columns needed to answer, with readable aliases. Do not add extra columns.
 - Use the column descriptions: they define business rules (e.g. how revenue is computed, which statuses to exclude).
 - When a text column lists its known values, use those exact values in filters.
-- Join through foreign keys (`REFERENCES ...`). Watch out for row multiplication when joining one-to-many tables before aggregating.
+- Join through foreign keys (`REFERENCES ...`) or documented links (`LINKS ...`). Watch out for row multiplication when joining one-to-many tables before aggregating.
 - For "top N" questions use ORDER BY ... LIMIT N. Otherwise don't add a LIMIT unless the question asks for one.
 - Round money and averages to 2 decimal places in the final query.
-- Use {dialect} date functions.{date_rule}
+- Use {dialect} date functions.{date_rule}{domain_rules}

@@ -27,6 +27,8 @@ class ColumnInfo:
     foreign_key: str | None = None  # "table.column"
     description: str = ""
     values: list[str] | None = None  # distinct values for low-cardinality text columns
+    pii: bool = False  # identifies a person: never sampled, hidden from the model in privacy mode
+    links: list[str] = field(default_factory=list)  # documented joins without a foreign key
 
     def render(self) -> str:
         parts = [f"  {self.name} {self.type}"]
@@ -40,6 +42,10 @@ class ColumnInfo:
         notes = []
         if self.description:
             notes.append(self.description)
+        if self.pii:
+            notes.append("PII")
+        if self.links:
+            notes.append("LINKS " + ", ".join(self.links))
         if self.values:
             notes.append("values: " + ", ".join(f"'{v}'" for v in self.values))
         return f"{line}  -- {' | '.join(notes)}" if notes else line
@@ -93,50 +99,89 @@ class SchemaCatalog:
         sample_values: bool = True,
         include_tables: list[str] | None = None,
     ) -> SchemaCatalog:
-        descriptions: dict = {}
+        """Introspect the database and merge in the business descriptions.
+
+        Without a ``schemas:`` list in the descriptions file, the default schema is read and tables keep
+        their bare names. With one, every table, foreign table and (materialized) view of those schemas is
+        read and named ``schema.table``.
+        """
+        raw: dict = {}
         if descriptions_path and Path(descriptions_path).exists():
-            descriptions = (yaml.safe_load(Path(descriptions_path).read_text(encoding="utf-8")) or {}).get(
-                "tables", {}
-            )
+            raw = yaml.safe_load(Path(descriptions_path).read_text(encoding="utf-8")) or {}
+        descriptions: dict = raw.get("tables", {}) or {}
+        schemas: list[str] | None = raw.get("schemas")
+        links = _parse_joins(raw.get("joins") or [])
 
         insp = inspect(engine)
-        names = include_tables or sorted(insp.get_table_names())
+        if include_tables:
+            names = list(include_tables)
+        elif schemas:
+            names = [f"{schema}.{t}" for schema in schemas for t in sorted(_relations(insp, schema))]
+        else:
+            names = sorted(insp.get_table_names())
         tables: dict[str, TableInfo] = {}
         with engine.connect() as conn:
-            for tname in names:
-                tdesc = descriptions.get(tname, {}) or {}
+            for qualified in names:
+                schema, tname = qualified.split(".", 1) if "." in qualified else (None, qualified)
+                tdesc = descriptions.get(qualified, {}) or {}
                 col_desc = tdesc.get("columns", {}) or {}
-                pk = set(insp.get_pk_constraint(tname).get("constrained_columns") or [])
+                pk = set(
+                    _safe({}, insp.get_pk_constraint, tname, schema=schema).get("constrained_columns") or []
+                )
                 fks = {}
-                for fk in insp.get_foreign_keys(tname):
+                for fk in _safe([], insp.get_foreign_keys, tname, schema=schema):
+                    target = (
+                        f"{fk.get('referred_schema') or schema}.{fk['referred_table']}"
+                        if schema
+                        else fk["referred_table"]
+                    )
                     for local, remote in zip(fk["constrained_columns"], fk["referred_columns"], strict=False):
-                        fks[local] = f"{fk['referred_table']}.{remote}"
+                        fks[local] = f"{target}.{remote}"
                 cols = []
-                for c in insp.get_columns(tname):
+                for c in insp.get_columns(tname, schema=schema):
+                    meta = col_desc.get(c["name"], "")
+                    if not isinstance(meta, dict):
+                        meta = {"description": meta}
                     col = ColumnInfo(
                         name=c["name"],
                         type=str(c["type"]),
                         nullable=bool(c.get("nullable", True)),
                         primary_key=c["name"] in pk,
                         foreign_key=fks.get(c["name"]),
-                        description=str(col_desc.get(c["name"], "") or ""),
+                        description=str(meta.get("description", "") or "").strip(),
+                        pii=bool(meta.get("pii", False)),
+                        links=links.get(f"{qualified}.{c['name']}", []),
                     )
                     if (
                         sample_values
                         and isinstance(c["type"], String | Text)
                         and not col.primary_key
+                        and not col.pii
                         and not any(s in col.name for s in SKIP_SAMPLE_COLUMNS)
                     ):
-                        col.values = _distinct_values(conn, tname, col.name)
+                        col.values = _distinct_values(conn, _quote(schema, tname), col.name)
                     cols.append(col)
-                row_count = conn.execute(text(f'SELECT COUNT(*) FROM "{tname}"')).scalar()
-                tables[tname] = TableInfo(
-                    name=tname,
+                row_count = conn.execute(text(f"SELECT COUNT(*) FROM {_quote(schema, tname)}")).scalar()
+                tables[qualified] = TableInfo(
+                    name=qualified,
                     description=str(tdesc.get("description", "") or "").strip(),
                     columns=cols,
                     row_count=row_count,
                 )
         return cls(tables=tables)
+
+    @property
+    def schemas(self) -> set[str]:
+        return {n.split(".", 1)[0] for n in self.tables if "." in n}
+
+    def column(self, qualified_column: str) -> ColumnInfo | None:
+        table, _, col = qualified_column.rpartition(".")
+        t = self.tables.get(table)
+        return next((c for c in t.columns if c.name == col), None) if t else None
+
+    def pii_columns(self) -> dict[str, set[str]]:
+        """Table name -> names of its PII columns."""
+        return {n: {c.name for c in t.columns if c.pii} for n, t in self.tables.items()}
 
     # ------------------------------------------------------------------ retrieval
     def build_index(self, embedder: Embedder) -> None:
@@ -174,13 +219,16 @@ class SchemaCatalog:
         related: set[str] = set()
         for t in self.tables.values():
             for c in t.columns:
-                if not c.foreign_key:
-                    continue
-                target = c.foreign_key.split(".")[0]
-                if t.name in wanted and target not in wanted:
-                    related.add(target)
-                elif target in wanted and t.name not in wanted:
-                    related.add(t.name)
+                targets = [c.foreign_key] if c.foreign_key else []
+                targets += [link.split(" ")[0] for link in c.links]
+                for ref in targets:
+                    target = ref.rsplit(".", 1)[0]
+                    if target not in self.tables:
+                        continue
+                    if t.name in wanted and target not in wanted:
+                        related.add(target)
+                    elif target in wanted and t.name not in wanted:
+                        related.add(t.name)
         return sorted(related)
 
     # ------------------------------------------------------------------ rendering
@@ -192,10 +240,41 @@ class SchemaCatalog:
         return "\n".join(f"- {t.summary()}" for t in self.tables.values())
 
 
-def _distinct_values(conn, table: str, column: str) -> list[str] | None:
+def _quote(schema: str | None, table: str) -> str:
+    return f'"{schema}"."{table}"' if schema else f'"{table}"'
+
+
+def _safe(default, fn, *args, **kwargs):
+    """Foreign tables and views have no keys; some dialects raise instead of returning nothing."""
+    try:
+        return fn(*args, **kwargs) or default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _relations(insp, schema: str) -> list[str]:
+    names = set(insp.get_table_names(schema=schema))
+    names |= set(_safe([], insp.get_view_names, schema=schema))
+    for getter in ("get_foreign_table_names", "get_materialized_view_names"):
+        if hasattr(insp, getter):
+            names |= set(_safe([], getattr(insp, getter), schema=schema))
+    return sorted(names)
+
+
+def _parse_joins(joins: list[dict]) -> dict[str, list[str]]:
+    """``{left, right, via}`` entries -> column -> rendered links, recorded on both sides."""
+    out: dict[str, list[str]] = {}
+    for j in joins:
+        via = f" via {j['via']}()" if j.get("via") else ""
+        out.setdefault(j["left"], []).append(f"{j['right']}{via}")
+        out.setdefault(j["right"], []).append(f"{j['left']}{via}")
+    return out
+
+
+def _distinct_values(conn, quoted_table: str, column: str) -> list[str] | None:
     rows = conn.execute(
         text(
-            f'SELECT DISTINCT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL LIMIT {MAX_ENUM_VALUES + 1}'
+            f'SELECT DISTINCT "{column}" FROM {quoted_table} WHERE "{column}" IS NOT NULL LIMIT {MAX_ENUM_VALUES + 1}'
         )
     ).fetchall()
     if len(rows) > MAX_ENUM_VALUES:
